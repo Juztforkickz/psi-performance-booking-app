@@ -107,7 +107,7 @@ test("uses one native responsive contract across every customer screen", async (
   }
 
   assert.doesNotMatch(home, /oneColumn/);
-  assert.match(home, /tileGrid: \{[^}]*justifyContent: 'space-between'[^}]*gap: spacing\.sm/);
+  assert.match(home, /tileGrid: \{[^}]*justifyContent: 'space-between'[^}]*gap: spacing\.md/);
   assert.match(home, /tileCell: \{[^}]*flexGrow: 0[^}]*minWidth: 0/);
   assert.match(home, /threeColumns = tablet && width >= 780 && !largeText/);
   assert.match(home, /compact && styles\.compactFrame/);
@@ -129,12 +129,12 @@ test("uses one native responsive contract across every customer screen", async (
   assert.match(dashboardTile, /adjustsFontSizeToFit[\s\S]*?maxFontSizeMultiplier=\{1\.2\}[\s\S]*?numberOfLines=\{2\}/);
   assert.match(home, /lowerTileImage:\s*\{ transform:\s*\[\{ scale:\s*1\.55 \}, \{ translateY:\s*7 \}\] \}/);
   assert.match(home, /DASHBOARD_TILES\.bookings\}[\s\S]*?imageStyle=\{styles\.lowerTileImage\}/);
-  assert.match(home, /DASHBOARD_TILES\.bookAhead\}[\s\S]*?imageStyle=\{styles\.lowerTileImage\}/);
+  assert.match(home, /DASHBOARD_TILES\.bookAhead\}[\s\S]*?imageStyle=\{styles\.lowerRequestedTileImage\}/);
   assert.match(home, /DASHBOARD_TILES\.alerts\}[\s\S]*?imageStyle=\{styles\.lowerTileImage\}/);
   assert.match(home, /prepareBookingVehicleRecord/);
   assert.match(home, /garageAccount\?\.vehicles\.find\(\(vehicle\) => vehicle\.is_primary\)/);
   assert.match(home, /\?\? garageAccount\?\.vehicles\[0\]/);
-  assert.match(home, /homeVehicleId = selectedAccountVehicle\?\.id \?\? selectedVehicleId/);
+  assert.match(home, /homeVehicleId = selectedAccountVehicle\?\.id \?\? startupGarageDisplay\?\.vehicleId \?\? selectedVehicleId/);
   assert.match(home, /vehicleDisplayPreferences\.find\(\(preference\) => preference\.vehicle_id === homeVehicleId\)/);
   assert.match(home, /image=\{garageArtwork\.art\.preview\}/);
   assert.match(home, /imageResizeMode=\{garageArtwork\.art\.previewResizeMode\}/);

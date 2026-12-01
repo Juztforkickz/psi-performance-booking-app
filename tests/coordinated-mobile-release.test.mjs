@@ -8,7 +8,7 @@ import { createRequire } from 'node:module';
 import { coordinateRelease, hash, verifyDelivery, describeExport, verifyExport, commandJson, assertUpdate } from '../mobile/scripts/coordinated-mobile-release.mjs';
 const require = createRequire(import.meta.url);
 const { TARGETS, PROJECT_ID, releaseEnvironment } = require('../mobile/scripts/mobile-release-config.cjs');
-const { verifyNativeContract } = require('../mobile/scripts/native-release-guard.cjs');
+const { nativeContract, verifyNativeContract } = require('../mobile/scripts/native-release-guard.cjs');
 const root = fileURLToPath(new URL('../mobile/', import.meta.url));
 const sha = 'a'.repeat(40);
 const release = () => ({ schema: 1, sourceSha: sha, targets: TARGETS.map(target => ({ ...target, bundle: { path: 'bundle.hbc', sha256: 'bundle' }, assets: [] })) });
@@ -136,12 +136,10 @@ test('native changes block OTA while JavaScript content changes remain compatibl
   const files = new Set(['app.config.js', 'app.json', 'package.json', 'eas.json', 'release-native-baselines.json', ...Object.keys(baseline.contract.files)]);
   for (const entry of await fs.readdir(root)) if (entry.endsWith('.cjs')) files.add(entry);
   for (const file of files) { await fs.mkdir(path.dirname(path.join(fixture, file)), { recursive: true }); await fs.copyFile(path.join(root, file), path.join(fixture, file)); }
-  // Test the deployed contract even while a new native store candidate is prepared.
-  const baselineApp = JSON.parse(await fs.readFile(path.join(fixture, 'app.json'), 'utf8'));
-  baselineApp.expo.plugins = baseline.contract.platforms.ios.plugins;
-  baselineApp.expo.version = baseline.contract.platforms.ios.version;
-  const deployedAppJson = JSON.stringify(baselineApp);
-  await fs.writeFile(path.join(fixture, 'app.json'), deployedAppJson);
+  // Pin only this temporary fixture. The production compatibility baseline is
+  // never promoted when a native store candidate is being prepared.
+  const deployedAppJson = await fs.readFile(path.join(fixture, 'app.json'), 'utf8');
+  await fs.writeFile(path.join(fixture, 'release-native-baselines.json'), JSON.stringify({ ...baseline, contract: nativeContract(fixture) }));
   verifyNativeContract(fixture);
   await fs.mkdir(path.join(fixture, 'src'));
   await fs.writeFile(path.join(fixture, 'src/example.tsx'), 'const content = "New information";');

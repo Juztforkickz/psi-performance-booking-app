@@ -463,8 +463,8 @@ function GarageContent({
           </View>
         ) : null}
 
-        <View style={[styles.vehicleCard, tablet && styles.vehicleCardWide]}>
-          <View style={[styles.vehicleImageFrame, tablet && styles.vehicleImageFrameWide]}>
+        <View style={[styles.vehicleCard, (tablet && !largeText) && styles.vehicleCardWide]}>
+          <View style={[styles.vehicleImageFrame, (tablet && !largeText) && styles.vehicleImageFrameWide]}>
             <Image
               accessibilityLabel={selectedPhoto ? `Selected photo of ${vehicleLabel}` : `Generic garage artwork; no photo selected for ${vehicleLabel}`}
               resizeMode={selectedPhoto ? 'contain' : 'cover'}
@@ -800,7 +800,7 @@ const styles = StyleSheet.create({
   fillImage: { position: 'absolute', top: 0, right: 0, bottom: 0, left: 0, width: '100%', height: '100%' },
   exampleImageLabel: { position: 'absolute', right: spacing.sm, bottom: spacing.sm, left: spacing.sm, backgroundColor: 'rgba(0,0,0,.84)', paddingHorizontal: spacing.sm, paddingVertical: spacing.xs },
   exampleImageLabelText: { color: '#DBE3E7', fontSize: 8, fontWeight: '900', letterSpacing: .5, textAlign: 'center', textTransform: 'uppercase' },
-  vehicleDetails: { flex: 1, gap: spacing.md, padding: spacing.lg },
+  vehicleDetails: { flex: 1, minWidth: 0, gap: spacing.md, padding: spacing.lg },
   vehicleDetailsHeader: { width: '100%', flexDirection: 'row', alignItems: 'flex-start', justifyContent: 'space-between', gap: spacing.sm },
   vehicleTypeLabel: { flex: 1, minWidth: 0, paddingTop: 12 },
   vehiclePhotoNotice: { color: colors.silver, fontSize: 10, fontWeight: '800', lineHeight: 16 },

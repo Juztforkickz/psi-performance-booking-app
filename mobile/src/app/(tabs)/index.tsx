@@ -19,6 +19,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { BrandRail } from '@/components/brand-rail';
 import { DashboardTile } from '@/components/dashboard-tile';
 import { RewardsTile } from '@/components/rewards-tile';
+import { FirstRunIntro } from '@/components/first-run-intro';
 import { PrimaryButton } from '@/components/ui';
 import { useGarageArtwork } from '@/components/garage-artwork-picker';
 import { useCustomerAccount } from '@/lib/customer-account-context';
@@ -71,6 +72,13 @@ const HOME_TILE_LABELS: Readonly<Record<HomeTileId, string>> = {
   rewards: 'PSI Rewards',
 };
 
+const HOME_DISCOVERY_LINKS = [
+  { id: 'rewards', label: 'PSI Rewards', icon: 'gift-outline', href: '/rewards' },
+  { id: 'psi-events', label: 'Events', icon: 'calendar-outline', href: '/events' },
+  { id: 'customer-cars-for-sale', label: 'Cars for Sale', icon: 'car-sport-outline', href: '/customer-cars-for-sale' },
+  { id: 'trusted-partners', label: 'Trusted Partners', icon: 'people-outline', href: '/trusted-partners' },
+] as const;
+
 const PSI_PROMISES = [
   { index: '01', title: 'Protect', copy: 'Start with the health, safety and reliability of the complete vehicle.' },
   { index: '02', title: 'Build', copy: 'Plan the right upgrades around your goals and how you actually use the car.' },
@@ -81,7 +89,7 @@ export default function CustomerHomeScreen() {
   const router = useRouter();
   const auth = useCustomerAuth();
   const { prepareBookingVehicle, prepareBookingVehicleRecord, selectedVehicleId } = useCustomerPreview();
-  const { account: garageAccount } = useCustomerAccount();
+  const { account: garageAccount, status: garageStatus } = useCustomerAccount();
   const { display: startupGarageDisplay } = useGarageStartupArtwork();
   const selectedAccountVehicle = garageAccount?.vehicles.find((vehicle) => vehicle.is_primary)
     ?? garageAccount?.vehicles[0];
@@ -281,6 +289,7 @@ export default function CustomerHomeScreen() {
 
   return (
     <SafeAreaView edges={['top', 'right', 'left']} style={styles.screen}>
+      <FirstRunIntro eligible={auth.status === 'signed_out' || auth.status === 'disabled' || (garageStatus === 'ready' && garageAccount?.vehicles.length === 0)} />
       <ScrollView
         contentContainerStyle={[styles.scroll, { paddingHorizontal: horizontalPadding }]}
         showsVerticalScrollIndicator={false}
@@ -348,6 +357,19 @@ export default function CustomerHomeScreen() {
               <Ionicons color={activeTheme === 'dark' ? colors.ink : theme.textInverse} name="person" size={20} />
             )}
           </Pressable>
+        </View>
+
+        <View accessibilityLabel="Explore PSI" style={styles.discoveryGrid}>
+          {HOME_DISCOVERY_LINKS.filter(link => shortcutIds.includes(link.id)).map(link => <Pressable
+            key={link.id}
+            accessibilityRole="button"
+            accessibilityLabel={link.label}
+            onPress={() => router.push(link.href)}
+            style={({ pressed }) => [styles.discoveryLink, { backgroundColor: theme.surface, borderColor: theme.accent }, pressed && styles.pressed]}
+          >
+            <Ionicons name={link.icon} size={23} color={theme.accent} />
+            <Text style={[styles.discoveryLabel, { color: theme.text }]}>{link.label}</Text>
+          </Pressable>)}
         </View>
 
         {/* Only the approved 941 x 600 hero region is visible. The source artwork's
@@ -782,6 +804,9 @@ function WorkshopFact({
 }
 
 const styles = StyleSheet.create({
+  discoveryGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 10 },
+  discoveryLink: { flexGrow: 1, flexBasis: '45%', minWidth: 120, minHeight: 64, flexDirection: 'row', alignItems: 'center', gap: 10, borderWidth: 1, borderRadius: 16, paddingHorizontal: 14, paddingVertical: 12 },
+  discoveryLabel: { flex: 1, minWidth: 0, fontSize: 14, lineHeight: 20, fontWeight: '800' },
   portalPreviewLink: { alignItems: 'center', flexDirection: 'row', gap: 12, borderWidth: 1, borderRadius: 18, padding: 16, minHeight: 72 },
   screen: { flex: 1, backgroundColor: 'transparent' },
   scroll: { width: '100%', maxWidth: 1120, alignSelf: 'center', gap: spacing.lg, paddingTop: spacing.md, paddingBottom: spacing.xxl },

@@ -17,6 +17,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { PrimaryButton } from '@/components/ui';
 import { colors, mobileFrame, spacing } from '@/constants/brand';
 import { useResponsiveLayout } from '@/hooks/use-responsive-layout';
+import { useBookingReview } from '@/hooks/use-booking-review';
 import { formatAustralianDate, formatAustralianDateTime, formatIsoDate, monthCalendarWeeks } from '@/lib/australian-date';
 import { useCustomerAccount } from '@/lib/customer-account-context';
 import { CUSTOMER_AUTH } from '@/lib/customer-auth';
@@ -53,6 +54,10 @@ export default function BookingsScreen() {
   const upcoming = displayBookings.filter((booking) => !['cancelled', 'completed'].includes(booking.state));
   const past = displayBookings.filter((booking) => booking.state === 'completed');
   const calendarBookings = displayBookings.filter((booking) => ['date_approved', 'confirmed'].includes(booking.state) && booking.date);
+  const confirmedBooking = account?.bookings.find(booking => booking.state === 'confirmed' && !booking.archived_at);
+  useBookingReview(confirmedBooking?.id ?? null, privateAccountMode && !REVIEW_ENVIRONMENT.enabled
+    && accountStatus === 'ready' && !weatherError && !paymentBusyId && !paymentFeedback
+    && !bankInstructions && !bookingChooserOpen && !vehicleChooserOpen);
 
   const openBooking = (type: 'service' | 'dyno' | 'diagnostics') => {
     setBookingChooserOpen(false);
