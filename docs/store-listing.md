@@ -53,7 +53,7 @@ PERFORMANCE+ VAULT
 Performance+ unlocks saved invoices, workshop photos, documents, dyno graphs and detailed service records. Choose AUD 9.99 per month or AUD 99 per year. PSI Free continues to support your account, vehicle details and ordinary bookings.
 
 FREE PSI REWARDS
-Registered customers can earn standard loyalty points on eligible paid workshop spending, view their balance and redeem workshop credit with PSI. Verified paid Performance+ members earn double points. Keep your digital PSI Rewards card in Google Wallet.
+Registered customers can earn standard loyalty points on eligible paid workshop spending, view their balance and redeem workshop credit with PSI. Verified paid Performance+ members earn double points. View your digital PSI Rewards membership card in the app.
 
 EVENTS, CARS FOR SALE AND TRUSTED PARTNERS
 Find PSI Events, browse owner approved customer Cars for Sale and contact Trusted Partners directly from the app.
