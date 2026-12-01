@@ -58,10 +58,12 @@ test('Android generates a transparent system launch drawable without a separate 
   assert.doesNotMatch(generated, /psi-splash-logo|bitmap|mipmap/);
 });
 
-test('the candidate retains the installed runtimes, package, updater, icon and backend configuration', async () => {
+test('the store candidate retains runtimes and security configuration while adding reviews and tablets', async () => {
   const baseline = JSON.parse(await fs.readFile(path.join(root, 'release-native-baselines.json'), 'utf8')).contract;
   const candidate = nativeContract();
-  assert.deepEqual(candidate.dependencies, baseline.dependencies);
+  const { 'expo-store-review': storeReview, ...existingDependencies } = candidate.dependencies;
+  assert.equal(storeReview, '57.0.2');
+  assert.deepEqual(existingDependencies, baseline.dependencies);
   for (const target of TARGETS) {
     const current = resolvedReleaseConfig(target);
     assert.equal(current.runtimeVersion, target.runtime);
@@ -72,9 +74,11 @@ test('the candidate retains the installed runtimes, package, updater, icon and b
     const next = structuredClone(candidate.platforms[target.platform]);
     delete previous.plugins; delete next.plugins;
     delete previous.version; delete next.version;
+    assert.equal(next.ios.supportsTablet, true);
+    delete previous.ios.supportsTablet; delete next.ios.supportsTablet;
     assert.deepEqual(next, previous);
   }
-  const changedArtwork = new Set(['assets/images/psi-splash-logo.png', 'assets/images/psi-startup-tori-yellow-calipers.png', 'assets/android-launch-empty.xml']);
+  const changedArtwork = new Set(['pnpm-lock.yaml', 'assets/images/psi-app-icon-1024.png', 'assets/images/psi-adaptive-foreground.png', 'assets/images/psi-startup-tori-yellow-calipers.png']);
   for (const [name, hash] of Object.entries(baseline.files)) {
     if (!changedArtwork.has(name)) assert.equal(candidate.files[name], hash, name);
   }

@@ -1099,6 +1099,10 @@ export type Database = {
       };
     };
     Functions: {
+      claim_booking_review_prompt: {
+        Args: { p_booking_id: string };
+        Returns: boolean;
+      };
       manage_car_listing_media: {
         Args: { p_action: string; p_listing_id: string; p_media_id?: string; p_metadata?: Record<string, unknown> };
         Returns: Record<string, unknown>;
