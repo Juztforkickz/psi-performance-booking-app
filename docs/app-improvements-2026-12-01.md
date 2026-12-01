@@ -110,60 +110,75 @@ The combined candidate is not OTA compatible. Installed runtime identities, publ
 
 The existing release history identifies version 1.0.4, but the inherited source Expo configuration still carries 1.0.3 and historical build identifiers. Those values were not silently relabelled. Before a new native release, resolve the intended next store version and build numbers against provider records, build and test the native review module and iPad layout, then establish the reviewed compatibility baseline through the existing release process. Actual store size can be measured after those binaries are produced.
 
+## Review branch and release hold, 2 December 2026
+
+Matt requested branch `codex/app-review-2026-12-01`, created from main at `3e24945949251623c0afa8af16fb042f1e1885c5`, with a draft pull request against main titled "App review improvements - for review, do not merge yet". The session commits were copied onto that branch. Main and the original recovery point remain unchanged. All app releases, website deployment and store submissions are held pending review, including changes that would otherwise be OTA compatible.
+
+No production database operation was performed during this branch and pull request handover. The previously approved review cooldown migration remains applied. Its inclusion in the pull request is source tracking, not authority to replay it or roll it back.
+
+### Financial and customer data flags
+
+* Deposits remain AUD 100 for Service & Report and AUD 300 for Dyno. No amount, checkout, charge, payment verification, prepayment or workshop confirmation code was changed. The existing Bookings screen is modified only to observe a confirmed booking and suppress reviews during errors, payments or open dialogs.
+* Customer data is touched by the review feature: the private table stores a customer user ID, last booking ID and last review request timestamp. The authenticated RPC reads verified account and owned booking state and atomically updates only that review metadata. It creates no booking, payment, points or subscription. Its application was separately approved earlier in this session.
+* Home and the intro read existing account, vehicle and shortcut state. Intro completion is stored locally on that installation. They do not change customer profiles or vehicle records.
+* Performance+ prices appear only in the draft store descriptions. Billing, the Performance+ paywall, secure email verification and protection of PSI published history remain unchanged.
+
 ## Changed files
 
 The list below is scoped to this task. Original unrelated workshop desktop edits and existing generated outputs were preserved and excluded from its checkpoint.
 
 <!-- task-file-manifest -->
 
-Total: 49 files. A means added, M means modified and D means removed.
+Total: 49 files. All delivery classifications describe each change in isolation. The full candidate remains held for review and needs new native builds.
 
-* A: `docs/app-improvements-2026-12-01.md`
-* A: `docs/store-listing.md`
-* M: `mobile/app.json`
-* M: `mobile/assets/images/ambient/forms.png`
-* M: `mobile/assets/images/ambient/garage.png`
-* M: `mobile/assets/images/ambient/home-art.png`
-* M: `mobile/assets/images/ambient/reports.png`
-* D: `mobile/assets/images/dashboard/tile-alerts.jpg`
-* D: `mobile/assets/images/dashboard/tile-book-ahead.jpg`
-* D: `mobile/assets/images/dashboard/tile-events-blue-silver.jpg`
-* D: `mobile/assets/images/dashboard/tile-from-attachment-fit-960x1200.jpg`
-* D: `mobile/assets/images/dashboard/tile-from-attachment-scaled-960x1200.jpg`
-* D: `mobile/assets/images/dashboard/tile-hub-dyno-v2.jpg`
-* D: `mobile/assets/images/dashboard/tile-hub-dyno.jpg`
-* D: `mobile/assets/images/dashboard/tile-my-bookings-v2.jpg`
-* D: `mobile/assets/images/dashboard/tile-my-bookings.jpg`
-* D: `mobile/assets/images/dashboard/tile-my-garage.jpg`
-* D: `mobile/assets/images/dashboard/tile-plan-build.jpg`
-* M: `mobile/assets/images/dashboard/tile-psi-rewards.png`
-* D: `mobile/assets/images/dashboard/tile-trusted-partners.jpg`
-* D: `mobile/assets/images/dashboard/tile-vehicle-reports.jpg`
-* D: `mobile/assets/images/garage-vehicles/porsche-original.jpg`
-* D: `mobile/assets/images/partners/elite-detailing.jpg`
-* D: `mobile/assets/images/partners/grace-insurance.png`
-* D: `mobile/assets/images/partners/luxe-interiors.jpg`
-* M: `mobile/assets/images/psi-adaptive-foreground.png`
-* M: `mobile/assets/images/psi-app-icon-1024.png`
-* D: `mobile/assets/images/psi-brand-source-1024.png`
-* D: `mobile/assets/images/psi-gtsr-porsche-mobile.jpg`
-* D: `mobile/assets/images/psi-hero-mobile.jpg`
-* D: `mobile/assets/images/psi-service.png`
-* M: `mobile/assets/images/psi-startup-tori-calipers-landscape.png`
-* M: `mobile/assets/images/psi-startup-tori-yellow-calipers.png`
-* D: `mobile/assets/images/psi-startup-wallpaper.png`
-* M: `mobile/package.json`
-* M: `mobile/pnpm-lock.yaml`
-* M: `mobile/src/app/(tabs)/bookings.tsx`
-* M: `mobile/src/app/(tabs)/garage.tsx`
-* M: `mobile/src/app/(tabs)/index.tsx`
-* A: `mobile/src/components/first-run-intro.tsx`
-* A: `mobile/src/hooks/use-booking-review.ts`
-* A: `mobile/src/lib/app-review.ts`
-* M: `mobile/src/lib/database.types.ts`
-* A: `supabase/migrations/20261201121925_app_review_prompts.sql`
-* A: `tests/app-review-rls.sql`
-* A: `tests/app-review.test.mjs`
-* M: `tests/coordinated-mobile-release.test.mjs`
-* M: `tests/responsive-layout.test.mjs`
-* M: `tests/startup-launch-screen.test.mjs`
+| File | Change | Delivery | Financial or customer data flag |
+| --- | --- | --- | --- |
+| `docs/app-improvements-2026-12-01.md` | Audit, size results, validation, complete file inventory and review hold. | Documentation only | Documents existing counts and review metadata; no runtime writes |
+| `docs/store-listing.md` | Draft App Store and Play descriptions, including existing Performance+ prices. | Draft only | Pricing copy only; no payment logic |
+| `mobile/app.json` | Enable iPad support; retain other native configuration and runtime identities. | iOS store build | None |
+| `mobile/assets/images/ambient/forms.png` | Compress PNG losslessly; preserve decoded pixels and dimensions. | OTA safe in isolation | None |
+| `mobile/assets/images/ambient/garage.png` | Compress PNG losslessly; preserve decoded pixels and dimensions. | OTA safe in isolation | None |
+| `mobile/assets/images/ambient/home-art.png` | Compress PNG losslessly; preserve decoded pixels and dimensions. | OTA safe in isolation | None |
+| `mobile/assets/images/ambient/reports.png` | Compress PNG losslessly; preserve decoded pixels and dimensions. | OTA safe in isolation | None |
+| `mobile/assets/images/dashboard/tile-alerts.jpg` | Remove unused source image; original retained in restore point. | Source cleanup only | None |
+| `mobile/assets/images/dashboard/tile-book-ahead.jpg` | Remove unused source image; original retained in restore point. | Source cleanup only | None |
+| `mobile/assets/images/dashboard/tile-events-blue-silver.jpg` | Remove unused source image; original retained in restore point. | Source cleanup only | None |
+| `mobile/assets/images/dashboard/tile-from-attachment-fit-960x1200.jpg` | Remove unused source image; original retained in restore point. | Source cleanup only | None |
+| `mobile/assets/images/dashboard/tile-from-attachment-scaled-960x1200.jpg` | Remove unused source image; original retained in restore point. | Source cleanup only | None |
+| `mobile/assets/images/dashboard/tile-hub-dyno-v2.jpg` | Remove unused source image; original retained in restore point. | Source cleanup only | None |
+| `mobile/assets/images/dashboard/tile-hub-dyno.jpg` | Remove unused source image; original retained in restore point. | Source cleanup only | None |
+| `mobile/assets/images/dashboard/tile-my-bookings-v2.jpg` | Remove unused source image; original retained in restore point. | Source cleanup only | None |
+| `mobile/assets/images/dashboard/tile-my-bookings.jpg` | Remove unused source image; original retained in restore point. | Source cleanup only | None |
+| `mobile/assets/images/dashboard/tile-my-garage.jpg` | Remove unused source image; original retained in restore point. | Source cleanup only | None |
+| `mobile/assets/images/dashboard/tile-plan-build.jpg` | Remove unused source image; original retained in restore point. | Source cleanup only | None |
+| `mobile/assets/images/dashboard/tile-psi-rewards.png` | Compress PNG losslessly; preserve decoded pixels and dimensions. | OTA safe in isolation | None |
+| `mobile/assets/images/dashboard/tile-trusted-partners.jpg` | Remove unused source image; original retained in restore point. | Source cleanup only | None |
+| `mobile/assets/images/dashboard/tile-vehicle-reports.jpg` | Remove unused source image; original retained in restore point. | Source cleanup only | None |
+| `mobile/assets/images/garage-vehicles/porsche-original.jpg` | Remove unused source image; original retained in restore point. | Source cleanup only | None |
+| `mobile/assets/images/partners/elite-detailing.jpg` | Remove unused source image; original retained in restore point. | Source cleanup only | None |
+| `mobile/assets/images/partners/grace-insurance.png` | Remove unused source image; original retained in restore point. | Source cleanup only | None |
+| `mobile/assets/images/partners/luxe-interiors.jpg` | Remove unused source image; original retained in restore point. | Source cleanup only | None |
+| `mobile/assets/images/psi-adaptive-foreground.png` | Compress PNG losslessly; preserve decoded pixels and dimensions. | Store build for embedded copy | None |
+| `mobile/assets/images/psi-app-icon-1024.png` | Compress PNG losslessly; preserve decoded pixels and dimensions. | Store build for embedded copy | None |
+| `mobile/assets/images/psi-brand-source-1024.png` | Remove unused source image; original retained in restore point. | Source cleanup only | None |
+| `mobile/assets/images/psi-gtsr-porsche-mobile.jpg` | Remove unused source image; original retained in restore point. | Source cleanup only | None |
+| `mobile/assets/images/psi-hero-mobile.jpg` | Remove unused source image; original retained in restore point. | Source cleanup only | None |
+| `mobile/assets/images/psi-service.png` | Remove unused source image; original retained in restore point. | Source cleanup only | None |
+| `mobile/assets/images/psi-startup-tori-calipers-landscape.png` | Compress PNG losslessly; preserve decoded pixels and dimensions. | OTA safe in isolation | None |
+| `mobile/assets/images/psi-startup-tori-yellow-calipers.png` | Compress PNG losslessly; preserve decoded pixels and dimensions. | Store build for embedded copy | None |
+| `mobile/assets/images/psi-startup-wallpaper.png` | Remove unused source image; original retained in restore point. | Source cleanup only | None |
+| `mobile/package.json` | Add SDK matched expo-store-review 57.0.2. | Both store builds | None |
+| `mobile/pnpm-lock.yaml` | Pin expo-store-review and its dependency resolution. | Both store builds | None |
+| `mobile/src/app/(tabs)/bookings.tsx` | Observe a confirmed booking and suppress reviews during errors, payments and dialogs. | Store build for native reviews | Reads bookings and payment UI state; deposit and payment logic unchanged |
+| `mobile/src/app/(tabs)/garage.tsx` | Stack tablet vehicle card at large text sizes; prevent detail overflow. | OTA safe in isolation | Displays existing vehicle data only |
+| `mobile/src/app/(tabs)/index.tsx` | Add prominent four destination links and first run eligibility. | OTA safe in isolation | Reads existing account, vehicle and shortcut state |
+| `mobile/src/components/first-run-intro.tsx` | Three step intro, guarded vehicle and booking CTAs, remembered dismissal. | OTA safe in isolation | Local intro completion preference only |
+| `mobile/src/hooks/use-booking-review.ts` | Delay review on a focused positive screen; cancel on blur or background. | Store build for native reviews | Uses owned booking ID |
+| `mobile/src/lib/app-review.ts` | Reserve server cooldown before optional native review; contain errors and unsupported builds. | Both store builds | Sends owned booking ID and writes review metadata through RPC |
+| `mobile/src/lib/database.types.ts` | Add typed claim_booking_review_prompt RPC declaration. | Types only | Describes review RPC; no independent writes |
+| `supabase/migrations/20261201121925_app_review_prompts.sql` | Private review timestamp table, ownership verification, atomic 90 day cooldown and permissions. | Backend migration, already applied with prior approval | Customer ID, booking ID and timestamp; no booking or financial writes |
+| `tests/app-review-rls.sql` | Sandbox tests for ownership, verified email, cooldown and permissions; fixtures roll back. | Test only | Fictional sandbox fixtures only |
+| `tests/app-review.test.mjs` | Review failure, concurrency, unsupported native, intro, tablet and guard regressions. | Test only | Mocks only |
+| `tests/coordinated-mobile-release.test.mjs` | Keep native guard regression fixtures isolated from real installed baselines. | Test only | None |
+| `tests/responsive-layout.test.mjs` | Correct stale assertions to current Home layout and artwork readiness behaviour. | Test only | None |
+| `tests/startup-launch-screen.test.mjs` | Validate native candidate additions while retaining startup and security invariants. | Test only | None |
