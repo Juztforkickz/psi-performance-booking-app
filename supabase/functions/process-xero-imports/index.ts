@@ -9,6 +9,8 @@ import { matchXeroInvoice, type VerifiedContactLink, type XeroInvoice } from '..
 import { xeroDescriptionRegistration, xeroInvoiceMatchesVehicle } from '../_shared/xero-invoice-registration.ts';
 import { parseXeroTokenSet, requestXeroTokenRefresh } from '../_shared/xero-token-refresh.ts';
 import { waitingInvoiceRefreshReason, reviewNotificationRequired } from '../_shared/xero-sync-decision.ts';
+import { automaticInvoicePaid, automaticXeroTarget, xeroContactEmail } from '../_shared/xero-automatic-match.ts';
+import { rewardsPaymentReader } from '../_shared/rewards-payments.ts';
 
 declare const EdgeRuntime: { waitUntil(promise: Promise<unknown>): void };
 
@@ -379,7 +381,7 @@ async function importInvoice(admin: SupabaseClient, queued: QueueRow) {
     return { id: queued.id, status: 'excluded', reason: 'supplier_bill' };
   }
 
-  const enriched = invoiceIdentifiers(queued, invoice);
+  const enriched: Record<string, unknown> = invoiceIdentifiers(queued, invoice);
   if (queued.xero_sync_previous_status === 'waiting_for_customer') {
     let changed = invoice.Type !== 'ACCREC' ? 'not_customer_sales_invoice' : waitingInvoiceRefreshReason(queued.identifiers, enriched);
     if (uuid(queued.identifiers.verifiedWorkshopVehicleId) && uuid(queued.identifiers.verifiedWorkshopContactId)) {
@@ -430,11 +432,31 @@ async function importInvoice(admin: SupabaseClient, queued: QueueRow) {
     ? await admin.rpc('xero_customer_link_context', { p_tenant_id: tenantId, p_contact_id: contactId })
     : { data: null, error: null };
   if (linkError) throw new Error('xero_customer_link_unavailable');
-  const links = linked && typeof linked === 'object' && uuid(linked.customer_id) ? [linked as VerifiedContactLink] : [];
+  let links = linked && typeof linked === 'object' && uuid(linked.customer_id) ? [linked as VerifiedContactLink] : [];
+  const automatic = !queued.job_id && !queued.record_id && queued.identifiers.partsOnly !== true
+    ? await automaticXeroTarget(admin, queued, invoice, tenantId, occurredOn, links.length === 1,
+      async () => {
+        const email = await xeroContactEmail(accessToken, tenantId, contactId ?? '');
+        if (email) enriched.automaticContactEmail = email;
+        return email;
+      }, () => automaticInvoicePaid(invoice, rewardsPaymentReader(accessToken, tenantId))) : null;
+  if (automatic) {
+    const refreshed = await admin.rpc('xero_customer_link_context', { p_tenant_id: tenantId, p_contact_id: contactId });
+    if (refreshed.error || !uuid(refreshed.data?.customer_id)) throw new Error('xero_customer_link_unavailable');
+    links = [refreshed.data as VerifiedContactLink];
+    if (automatic.parts_only) Object.assign(enriched, { partsOnly: true,
+      partsOnlyCustomerId: automatic.customer_id, partsOnlyVehicleId: automatic.vehicle_id });
+  } else if (!queued.job_id && !queued.record_id && queued.identifiers.partsOnly !== true) {
+    const reason = 'automatic_invoice_verification_required';
+    await setQueue(admin, queued, { status: 'needs_review', identifiers: enriched, reason,
+      completed_at: null, last_error_code: null });
+    await alertOwnerForReview(admin, ownerId, queued, { ...enriched, reviewReason: reason }).catch(() => undefined);
+    return { id: queued.id, status: 'needs_review', reason };
+  }
   let matched: ImportTarget;
-  if (queued.identifiers.partsOnly === true) {
-    const customerId = queued.identifiers.partsOnlyCustomerId;
-    const vehicleId = queued.identifiers.partsOnlyVehicleId;
+  if (enriched.partsOnly === true) {
+    const customerId = enriched.partsOnlyCustomerId;
+    const vehicleId = enriched.partsOnlyVehicleId;
     const verifiedLink = links.length === 1 ? links[0] : null;
     if (!uuid(customerId) || !uuid(vehicleId)
       || invoice.Status !== 'AUTHORISED' && invoice.Status !== 'PAID'
@@ -462,9 +484,10 @@ async function importInvoice(admin: SupabaseClient, queued: QueueRow) {
       partsOnly: true,
     };
   } else {
+    const confirmedJobId = queued.job_id ?? (uuid(automatic?.job_id) ? automatic.job_id : null);
     let jobsQuery = admin.from('workshop_jobs').select('id,reference,customer_id,vehicle_id,booking_request_id');
-    jobsQuery = queued.job_id
-      ? jobsQuery.eq('id', queued.job_id)
+    jobsQuery = confirmedJobId
+      ? jobsQuery.eq('id', confirmedJobId)
       : jobsQuery.eq('reference', reference);
     const { data: jobs, error: jobsError } = await jobsQuery.limit(2);
     if (jobsError) throw new Error('xero_job_lookup_failed');
@@ -488,7 +511,7 @@ async function importInvoice(admin: SupabaseClient, queued: QueueRow) {
       jobs: jobs ?? [],
       vehicles: vehicles ?? [],
       activeCustomerIds: (activeCustomers ?? []).map(customer => customer.user_id),
-      confirmedJobId: queued.job_id,
+      confirmedJobId,
     });
     if (jobMatch.status === 'needs_review') {
       await setQueue(admin, queued, {

@@ -8,6 +8,7 @@ import { xeroDescriptionRegistration, xeroInvoiceMatchesVehicle } from '../supab
 import { xeroInvoiceDate } from '../supabase/functions/_shared/xero-invoice-date.ts';
 import { waitingInvoiceRefreshReason, reviewNotificationRequired } from '../supabase/functions/_shared/xero-sync-decision.ts';
 import { xeroInvoiceOdometerKm, xeroWorkshopOdometer } from '../supabase/functions/_shared/xero-invoice-odometer.ts';
+import { automaticInvoicePaid, automaticXeroTarget, xeroContactEmail } from '../supabase/functions/_shared/xero-automatic-match.ts';
 
 const ts = createRequire(import.meta.url)('../mobile/node_modules/typescript');
 const id = n => `10000000-0000-4000-8000-${String(n).padStart(12,'0')}`;
@@ -15,7 +16,7 @@ const invoiceBase = { InvoiceID:id(3), Type:'ACCREC', Status:'AUTHORISED', Curre
   InvoiceNumber:'INV-FIXTURE', DateString:'2026-10-14', Reference:'SERVICE TEST42', Total:1000, AmountPaid:100, AmountDue:900,
   Contact:{ContactID:id(4),Name:'Fixture'}, LineItems:[{Description:'Registration: TEST42'}] };
 
-function host({waiting=false,legacy=false,unlinked=false,wrongRecord=false,wrongVehicle=false,changes={}}={}) {
+function host({waiting=false,legacy=false,unlinked=false,wrongRecord=false,wrongVehicle=false,newInvoice=false,changes={}}={}) {
   const invoice={...invoiceBase,...changes};
   const q={id:id(1),source_key:`${id(2)}:${id(3)}`,status:waiting?'waiting_for_customer':'imported',reason:'Saved owner decision',
     job_id:waiting?null:id(5),record_id:waiting?null:id(6),attempt_count:1,xero_sync_revision:2,xero_sync_lease:id(10),
@@ -23,7 +24,9 @@ function host({waiting=false,legacy=false,unlinked=false,wrongRecord=false,wrong
       reference:invoiceBase.Reference,invoiceNumber:invoiceBase.InvoiceNumber,invoiceDate:'2026-10-14',currency:'AUD',invoiceStatus:'AUTHORISED',
       contactName:'Saved workshop name',amountPaidCents:10000,amountDueCents:90000,
       ...waiting&&!legacy?{verifiedWorkshopContactId:id(7),verifiedWorkshopVehicleId:id(8),waitingConfirmedBy:id(9)}:{}}};
+  if(newInvoice)Object.assign(q,{job_id:null,record_id:null,status:'processing',xero_sync_previous_status:'pending'});
   const writes=[]; const completions=[]; const odometerWrites=[]; let pdfReads=0;
+  const automaticCalls=[];
   const admin={
     from(table){
       const data=table==='workshop_jobs'?[{id:id(5),reference:'SERVICE TEST42',customer_id:id(11),vehicle_id:id(12),booking_request_id:null,job_date:'2026-10-13'}]:
@@ -38,6 +41,7 @@ function host({waiting=false,legacy=false,unlinked=false,wrongRecord=false,wrong
       return builder;
     },
     async rpc(name,args){
+      if(name==='auto_match_xero_invoice') {automaticCalls.push(args);return {data:{status:'matched',customer_id:id(11),vehicle_id:id(12),job_id:args.p_scope==='parts_only'?null:id(5),parts_only:args.p_scope==='parts_only'}};}
       if(name==='xero_customer_link_context') return {data:unlinked?null:{tenant_id:id(2),contact_id:id(4),customer_id:id(11),verified_by:id(9),verified_at:'2026-10-01T00:00:00Z'}};
       assert.equal(name,'finish_xero_invoice_sync'); writes.push(args.p_values); return {data:true};
     },
@@ -50,6 +54,8 @@ function host({waiting=false,legacy=false,unlinked=false,wrongRecord=false,wrong
     '../_shared/xero-invoice-registration.ts':{xeroDescriptionRegistration,xeroInvoiceMatchesVehicle},
     '../_shared/xero-sync-decision.ts':{waitingInvoiceRefreshReason,reviewNotificationRequired},
     '../_shared/xero-invoice-odometer.ts':{xeroInvoiceOdometerKm,xeroWorkshopOdometer},
+    '../_shared/xero-automatic-match.ts':{automaticInvoicePaid,automaticXeroTarget,xeroContactEmail},
+    '../_shared/rewards-payments.ts':{rewardsPaymentReader:()=>async()=>({PaymentID:id(20),Status:'AUTHORISED',Invoice:{InvoiceID:id(3)},Amount:1000,Date:'2026-10-14'})},
   };
   const context={exports:{},Request,Response,Date,URL,require:name=>{assert.ok(name in modules,name);return modules[name];},
     Deno:{env:{get:()=>''},serve(){}},
@@ -62,13 +68,39 @@ function host({waiting=false,legacy=false,unlinked=false,wrongRecord=false,wrong
   vm.runInNewContext(code+`
     refreshedAccess=async()=>({accessToken:'fixture',ownerId:'fixture'});
     findPublishedWorkshopInvoice=async()=>fixturePublished;
-    findExistingVehicleInvoice=async()=>null;
+    findExistingVehicleInvoice=async()=>fixtureExisting;
     syncServiceCompletionCandidate=async(...args)=>{completions.push(args.slice(1));};
     alertOwnerForReview=async()=>{};
     exports.run=importInvoice;
   `,context);
-  return {run:()=>context.exports.run(admin,q),writes,completions,odometerWrites,pdfReads:()=>pdfReads};
+  context.fixtureExisting=null;
+  return {run:()=>context.exports.run(admin,q),writes,completions,odometerWrites,automaticCalls,pdfReads:()=>pdfReads,
+    existing:()=>{context.fixtureExisting={id:id(25)};}};
 }
+
+test('normal invoice entry point auto matches settled workshop work and reuses the existing PDF',async()=>{
+  const h=host({newInvoice:true,changes:{Status:'PAID',AmountPaid:1000,AmountDue:0,FullyPaidOnDate:'2026-10-14',
+    Payments:[{PaymentID:id(20),Amount:1000}],LineItems:[{Description:'Registration: TEST42\nLABOUR TO INSTALL clutch'}]}});
+  const result=await h.run();assert.equal(result.status,'imported');assert.equal(result.duplicate,true);
+  assert.equal(h.automaticCalls.length,1);assert.equal(h.automaticCalls[0].p_scope,'workshop');
+  assert.equal(h.pdfReads(),0);assert.equal(h.writes[0].record_id,id(6));
+});
+
+test('normal invoice entry point leaves unpaid and contradictory paid invoices held without linking',async()=>{
+  for(const Status of ['AUTHORISED','PAID']){
+    const h=host({newInvoice:true,changes:{Status,AmountPaid:0,AmountDue:1000,FullyPaidOnDate:'2026-10-14',
+      LineItems:[{Description:'Registration: TEST42\nLABOUR'}]}});
+    assert.equal((await h.run()).status,'needs_review');assert.equal(h.automaticCalls.length,0);assert.equal(h.pdfReads(),0);
+  }
+});
+
+test('normal invoice entry point keeps a verified parts sale separate and never makes a job or duplicate PDF',async()=>{
+ const h=host({newInvoice:true,changes:{Status:'PAID',AmountPaid:1000,AmountDue:0,FullyPaidOnDate:'2026-10-14',
+   Payments:[{PaymentID:id(20),Amount:1000}],LineItems:[{Description:'Registration: TEST42\nParts only, Interchiller kit'}]}});
+ h.existing();assert.equal((await h.run()).status,'imported');assert.equal(h.automaticCalls[0].p_scope,'parts_only');
+ assert.equal(h.writes[0].job_id,null);assert.equal(h.writes[0].identifiers.partsOnly,true);
+ assert.equal(h.pdfReads(),0);assert.equal(h.completions.length,0);
+});
 
 test('payment update refreshes a verified imported invoice without replacing its existing PDF',async()=>{
   const h=host({changes:{AmountPaid:1000,AmountDue:0,Status:'PAID'}}); const result=await h.run();

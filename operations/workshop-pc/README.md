@@ -32,6 +32,12 @@ Until a real workshop job exists, these vehicle folders wait locally. Files plac
 
 This registration preparation reuses the profile and vehicle lists already read by the job scan. Adding a second vehicle creates its own six category folders inside the same verified customer folder, not a second account or customer folder. Workshop releases must retain the gzip JSON transport, verified report batching and lean photo download index alongside this feature. Do not install a lower numbered package to obtain a newer feature or remove these bandwidth safeguards.
 
+## Automatic Xero invoice matching
+
+The existing server invoice processor can match a sent, fully paid AUD sales invoice to a completed verified customer account and its exact active vehicle. It checks original payment receipts, the verified Xero contact link or matching verified account email, full registration evidence and actual invoice lines. Names and filenames never authorise a match. Unpaid invoices, conflicting registrations and ambiguous customers, vehicles or visits remain in review.
+
+An invoice that documents performed workshop work reuses its verified visit, or creates one invoice visit with the real invoice date. The existing watcher then reuses the same short vehicle folder and its receipts. A parts or merchandise sale stays a parts-only record and creates no workshop job, booking or desktop folder. Existing manual decisions remain intact. Normal processing uses the existing webhook and five minute retry schedule; the daily audit is an additional check. Original receipt evidence, Rewards earning dates, multipliers and invoice-keyed duplicate protection remain unchanged. See [the server operations notes](../../docs/XERO-AUTOMATIC-INVOICE-SYNC.md).
+
 ## Each workshop job
 
 1. Confirm the app booking. The protected backend automatically creates its workshop job and exact Xero reference.
