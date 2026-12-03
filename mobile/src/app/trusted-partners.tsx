@@ -24,11 +24,10 @@ type IoniconName = ComponentProps<typeof Ionicons>['name'];
 const PARTNER_LOGOS: Readonly<Record<string, ImageSourcePropType>> = {
   'fastr-finance': require('../../assets/images/partners/fastr-finance.jpg'),
   'dark-side-film': require('../../assets/images/partners/dark-side-film.jpg'),
-  'grace-insurance': require('../../assets/images/partners/grace-insurance.png'),
   'elite-autobody': require('../../assets/images/partners/elite-autobody.jpg'),
   'kng-tow': require('../../assets/images/partners/kng-tow.jpg'),
   'eye-candy': require('../../assets/images/partners/eye-candy.jpg'),
-  'luxe-interiors': require('../../assets/images/partners/luxe-interiors.jpg'),
+  'bnb-autohaus': require('../../assets/images/partners/bnb-autohaus.jpg'),
   'trb-visuals': require('../../assets/images/partners/trb-visuals.jpg'),
   'martini-racing-products': require('../../assets/images/partners/martini-racing-products.jpg'),
   'fab-car-audio': require('../../assets/images/partners/fab-car-audio.jpg'),
@@ -36,11 +35,10 @@ const PARTNER_LOGOS: Readonly<Record<string, ImageSourcePropType>> = {
 
 const PARTNER_LOGO_SCALES: Readonly<Record<string, number>> = {
   'dark-side-film': 1.54,
-  'grace-insurance': 1,
   'elite-autobody': 1.28,
   'kng-tow': 1.5,
   'eye-candy': 1.29,
-  'luxe-interiors': 1.26,
+  'bnb-autohaus': 1.02,
   'trb-visuals': 0.84,
   'martini-racing-products': 1.2,
   'fab-car-audio': 1,
