@@ -433,13 +433,15 @@ async function importInvoice(admin: SupabaseClient, queued: QueueRow) {
     : { data: null, error: null };
   if (linkError) throw new Error('xero_customer_link_unavailable');
   let links = linked && typeof linked === 'object' && uuid(linked.customer_id) ? [linked as VerifiedContactLink] : [];
+  let automaticReason = 'automatic_invoice_verification_required';
   const automatic = !queued.job_id && !queued.record_id && queued.identifiers.partsOnly !== true
     ? await automaticXeroTarget(admin, queued, invoice, tenantId, occurredOn, links.length === 1,
       async () => {
         const email = await xeroContactEmail(accessToken, tenantId, contactId ?? '');
         if (email) enriched.automaticContactEmail = email;
         return email;
-      }, () => automaticInvoicePaid(invoice, rewardsPaymentReader(accessToken, tenantId))) : null;
+      }, () => automaticInvoicePaid(invoice, rewardsPaymentReader(accessToken, tenantId)),
+      reason => { if (/^[a-z0-9_]{1,100}$/u.test(reason)) automaticReason = reason; }) : null;
   if (automatic) {
     const refreshed = await admin.rpc('xero_customer_link_context', { p_tenant_id: tenantId, p_contact_id: contactId });
     if (refreshed.error || !uuid(refreshed.data?.customer_id)) throw new Error('xero_customer_link_unavailable');
@@ -447,7 +449,7 @@ async function importInvoice(admin: SupabaseClient, queued: QueueRow) {
     if (automatic.parts_only) Object.assign(enriched, { partsOnly: true,
       partsOnlyCustomerId: automatic.customer_id, partsOnlyVehicleId: automatic.vehicle_id });
   } else if (!queued.job_id && !queued.record_id && queued.identifiers.partsOnly !== true) {
-    const reason = 'automatic_invoice_verification_required';
+    const reason = automaticReason;
     await setQueue(admin, queued, { status: 'needs_review', identifiers: enriched, reason,
       completed_at: null, last_error_code: null });
     await alertOwnerForReview(admin, ownerId, queued, { ...enriched, reviewReason: reason }).catch(() => undefined);

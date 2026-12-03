@@ -25,8 +25,9 @@ export function automaticInvoiceScope(invoice: XeroInvoice): 'workshop' | 'parts
   if (partsOnlyWording(invoice)) return 'parts_only';
   // Unclear descriptions remain reviewable. Product names cannot prove a visit.
   const products = lines.filter(line => !/^(?:REGISTRATION|REGO|REG|VIN|KMS?|ODOMETER|VEHICLE|YEAR|MAKE|MODEL)\s*[:#=]/iu.test(line));
-  return products.length > 0 && products.every(line =>
-    /^(?:PARTS?|MERCHANDISE|T-?SHIRT|SHIRT|HOODIE|CAP|KEY\s*RING|KEY\s*TAG|INTERCHILLER\b|INSTALLATION KIT\b)/iu.test(line)
+  const product = /^(?:PARTS?|MERCHANDISE|T-?SHIRT|SHIRT|HOODIE|CAP|KEY\s*RING|KEY\s*TAG|INTERCHILLER\b|INSTALLATION KIT\b)/iu;
+  return products.some(line => product.test(line)) && products.every(line =>
+    product.test(line)
     || /^(?:FITS?|SUITS?|SUITABLE FOR)\b/iu.test(line)) ? 'parts_only' : null;
 }
 
@@ -93,7 +94,8 @@ export async function xeroContactEmail(token: string, tenantId: string, contactI
 
 export async function automaticXeroTarget(admin: Admin, queue: Queue, invoice: XeroInvoice, tenantId: string,
   invoiceDate: string, knownContact: boolean, readContact: () => Promise<string | null>,
-  verifyPayment: () => Promise<boolean>) {
+  verifyPayment: () => Promise<boolean>, onReview: (reason: string) => void = () => {}) {
+  const review = (reason: string) => { onReview(reason); return null; };
   if (queue.job_id || queue.record_id || queue.identifiers.partsOnly === true
     || ['waiting_for_customer', 'ignored', 'imported'].includes(queue.xero_sync_previous_status ?? '')
     || invoice.Type !== 'ACCREC' || invoice.Status !== 'PAID'
@@ -103,11 +105,19 @@ export async function automaticXeroTarget(admin: Admin, queue: Queue, invoice: X
   const labelledRegistration = xeroDescriptionRegistration(invoice);
   const hasLabel = (invoice.LineItems ?? []).some(item => (item.Description ?? '').split(/\r?\n/u)
     .some(line => /^\s*(?:REGISTRATION|REGO|REG)\s*[:#=]/iu.test(line)));
-  if ((hasLabel && !labelledRegistration) || (!knownContact && !labelledRegistration)) return null;
+  if ((hasLabel && !labelledRegistration) || (!knownContact && !labelledRegistration)) return review('invoice_vehicle_evidence_required');
   const scope = automaticInvoiceScope(invoice);
-  if (!scope || !await verifyPayment()) return null;
+  if (!scope) return review('invoice_scope_requires_review');
+  try { if (!await verifyPayment()) return review('invoice_payment_evidence_required'); }
+  catch (error) {
+    const code = error instanceof Error ? error.message : '';
+    // Missing original evidence is a review hold, not an endless download retry.
+    // Transient Xero transport, rate limits and login errors keep their retry path.
+    if (/^rewards_[a-z0-9_]+$/u.test(code) && code !== 'rewards_payment_fetch_retry') return review(code.replace(/^rewards_/u,'invoice_'));
+    throw error;
+  }
   const email = knownContact ? null : await readContact();
-  if (!knownContact && !email) return null;
+  if (!knownContact && !email) return review('verified_customer_link_required');
   const { data, error } = await admin.rpc('auto_match_xero_invoice', {
     p_queue_id: queue.id, p_lease: queue.xero_sync_lease, p_revision: queue.xero_sync_revision,
     p_invoice_id: invoice.InvoiceID, p_contact_id: invoice.Contact.ContactID, p_contact_email: email,
@@ -116,7 +126,8 @@ export async function automaticXeroTarget(admin: Admin, queue: Queue, invoice: X
     p_scope: scope,
   });
   if (error) throw new Error('xero_automatic_match_retry');
-  const result = data as { status?: string; job_id?: unknown; customer_id?: unknown; vehicle_id?: unknown; parts_only?: boolean } | null;
+  const result = data as { status?: string; reason?: string; job_id?: unknown; customer_id?: unknown; vehicle_id?: unknown; parts_only?: boolean } | null;
+  if (result?.status !== 'matched') return review(result?.reason ?? 'automatic_customer_vehicle_match_required');
   return result?.status === 'matched' && uuid(result.customer_id) && uuid(result.vehicle_id)
     && (result.parts_only === true ? result.job_id === null : uuid(result.job_id)) ? result : null;
 }

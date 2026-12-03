@@ -71,6 +71,17 @@ test('known verified contact needs no new email lookup; parts target has no job'
   assert.equal(result.parts_only,true);assert.equal(result.job_id,null);
 });
 
+test('missing original payment evidence stays reviewable without a repeated failed download loop',async()=>{
+ let reason;
+ const denied=async()=>{throw Error('No contact lookup or match should occur');};
+ assert.equal(await automaticXeroTarget({rpc:denied},queue(),invoice(),id(8),'2026-10-14',true,denied,
+   async()=>{throw Error('rewards_payment_unavailable_review');},value=>{reason=value;}),null);
+ assert.equal(reason,'invoice_payment_unavailable_review');
+ await assert.rejects(automaticXeroTarget({rpc:denied},queue(),invoice(),id(8),'2026-10-14',true,denied,
+   async()=>{throw Error('xero_rate_limited_retry_later');}),/rate_limited/);
+ assert.equal(automaticInvoiceScope(invoice('Fits VF')),null);
+});
+
 test('contact reader is fixed to Xero, exact ID, bounded, and never follows redirects',async()=>{
   assert.equal(await xeroContactEmail('fixture-token',id(8),id(4),async(url,options)=>{
     assert.equal(url,`https://api.xero.com/api.xro/2.0/Contacts/${id(4)}`);assert.equal(options.redirect,'error');
