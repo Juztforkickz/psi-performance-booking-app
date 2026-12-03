@@ -20,14 +20,15 @@ export function automaticInvoiceScope(invoice: XeroInvoice): 'workshop' | 'parts
     && !/\b(?:LABOU?R|INSTALLATION|FITTING)\b.*\b(?:NOT INCLUDED|EXTRA|SEPARATE|BY CUSTOMER)\b/iu.test(line)
     && !/^(?:INSTALLATION|FITTING)\s+(?:KIT|HARDWARE|INSTRUCTIONS|GUIDE|BRACKET)\b/iu.test(line)
     && !/^FITTED\s+(?:SUIT|SUITS|FOR)\b/iu.test(line)
-    && /(?:^LABOU?R\b|^INSTALLATION(?:\s*(?:$|:)|\s+(?:OF|TO)\b)|\b(?:SUPPLY|SUPPLIED)\s+(?:AND|&)\s+FIT(?:TED)?\b|\bCARRIED\s+OUT\b|^(?:REPLACED|FITTED|INSTALLED)\s+\S)/iu.test(line));
+    && /(?:\bLABOU?R\b|^INSTALLATION(?:\s*(?:$|:)|\s+(?:OF|TO)\b)|\b(?:SUPPLY|SUPPLIED)\s+(?:AND|&)\s+FIT(?:TED)?\b|\bCARRIED\s+OUT\b|^(?:REPLACED|FITTED|INSTALLED)\s+\S)/iu.test(line));
   if (work) return partsOnlyWording(invoice) ? null : 'workshop';
   if (partsOnlyWording(invoice)) return 'parts_only';
   // Unclear descriptions remain reviewable. Product names cannot prove a visit.
   const products = lines.filter(line => !/^(?:REGISTRATION|REGO|REG|VIN|KMS?|ODOMETER|VEHICLE|YEAR|MAKE|MODEL)\s*[:#=]/iu.test(line));
   const product = /^(?:PARTS?|MERCHANDISE|T-?SHIRT|SHIRT|HOODIE|CAP|KEY\s*RING|KEY\s*TAG|INTERCHILLER\b|INSTALLATION KIT\b)/iu;
-  return products.some(line => product.test(line)) && products.every(line =>
-    product.test(line)
+  const catalog = /^(?:KAP INDUSTRIES FIRE EXTINGUISHER BRACKET|FIRE EXTINGUISHER\s+1\s?KG)$/iu;
+  return products.some(line => product.test(line) || catalog.test(line)) && products.every(line =>
+    product.test(line) || catalog.test(line)
     || /^(?:FITS?|SUITS?|SUITABLE FOR)\b/iu.test(line)) ? 'parts_only' : null;
 }
 

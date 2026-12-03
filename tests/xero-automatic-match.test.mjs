@@ -17,9 +17,15 @@ for (const line of ['LABOUR','LABOUR TO INSTALL clutch','INSTALLATION','Installa
 for (const line of ['FITTED SUIT VF','Installation kit fits VF','Fits VF','Labour not included','No labour','To be fitted clutch','Quote supply and fit clutch','Parts only\nLABOUR']) {
   test(`fitment or unclear scope never creates a workshop visit: ${line}`,()=>assert.notEqual(automaticInvoiceScope(invoice(line)),'workshop'));
 }
-for (const line of ['Interchiller kit\nFits VF','Parts only, clutch kit','Merchandise cap','Installation kit']) {
+for (const line of ['Interchiller kit\nFits VF','Parts only, clutch kit','Merchandise cap','Installation kit',
+  'KAP INDUSTRIES FIRE EXTINGUISHER BRACKET','KAP INDUSTRIES FIRE EXTINGUISHER BRACKET\nFIRE EXTINGUISHER 1KG']) {
   test(`parts recognised without a workshop visit: ${line}`,()=>assert.equal(automaticInvoiceScope(invoice(line)),'parts_only'));
 }
+
+test('known parts plus invoiced labour remain workshop work and unknown product descriptions remain held',()=>{
+ assert.equal(automaticInvoiceScope(invoice('KAP INDUSTRIES FIRE EXTINGUISHER BRACKET\nFIRE EXTINGUISHER 1KG\nBracket and labour')),'workshop');
+ assert.equal(automaticInvoiceScope(invoice('KAP INDUSTRIES FIRE EXTINGUISHER BRACKET\nSpecial custom modification')),null);
+});
 
 test('new automatic link requires real complete settlement and original payment identity', async()=>{
   assert.equal(await automaticInvoicePaid(invoice(),payment),true);
