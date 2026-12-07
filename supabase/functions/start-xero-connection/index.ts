@@ -21,7 +21,7 @@ Deno.serve(async request => {
     response_type: 'code', client_id: env('XERO_CLIENT_ID'),
     redirect_uri: `${env('SUPABASE_URL')}/functions/v1/xero-oauth-callback`,
     scope: 'offline_access accounting.invoices.read accounting.contacts.read'
-      + (body.deposits === true ? ' accounting.payments accounting.banktransactions accounting.settings.read' : ''), state,
+      + (body.deposits === true ? ' accounting.payments accounting.banktransactions accounting.settings.read accounting.contacts' : ''), state,
   }).toString();
   return json({ authorizationUrl: url.toString() });
 });

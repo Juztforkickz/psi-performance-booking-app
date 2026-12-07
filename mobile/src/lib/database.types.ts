@@ -1099,6 +1099,10 @@ export type Database = {
       };
     };
     Functions: {
+      staff_bank_deposit_sync_status: {
+        Args: { p_booking_id: string };
+        Returns: unknown;
+      };
       manage_car_listing_media: {
         Args: { p_action: string; p_listing_id: string; p_media_id?: string; p_metadata?: Record<string, unknown> };
         Returns: Record<string, unknown>;
