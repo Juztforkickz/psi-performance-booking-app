@@ -85,7 +85,7 @@ test('parts-only Xero invoices publish to a verified vehicle without creating a 
   assert.match(migration, /private\.is_owner_staff\(\)/u);
   assert.match(migration, /'partsOnly', true/u);
   assert.match(migration, /new\.job_id is not null/u);
-  assert.match(worker, /queued\.identifiers\.partsOnly === true/u);
+  assert.match(worker, /enriched\.partsOnly === true/u);
   assert.match(worker, /jobId: null/u);
   assert.match(worker, /No PSI workshop job was created\./u);
   assert.match(worker, /if \(matched\.jobId\) await syncServiceCompletionCandidate/u);

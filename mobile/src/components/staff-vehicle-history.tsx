@@ -20,7 +20,7 @@ function groupHistoryEntries(records: VaultRecord[], section: ReportSection): Hi
   const visitGroups = new Map<string, HistoryEntry>();
   for (const record of records) {
     if (!recordMatchesReportSection(record.kind, section)) continue;
-    const groupByVisit = record.kind === 'media' || Boolean(record.job_id && ATTACHMENT_KINDS.has(record.kind));
+    const groupByVisit = record.kind === 'media' || record.kind !== 'invoice' && Boolean(record.job_id && ATTACHMENT_KINDS.has(record.kind));
     if (!groupByVisit) {
       entries.push({ key: record.id, primary: record, records: [record] });
       continue;
@@ -82,7 +82,7 @@ export function StaffVehicleHistory({ vehicleId, previewMode = false }: { vehicl
     setLoadingEntry(entry.key);
     try {
       const cachedGallery = entry.primary.kind === 'media' && galleryAssets?.key === galleryKey ? galleryAssets.values[entry.key] : undefined;
-      const assets = cachedGallery ?? (await Promise.all(entry.records.map(record => loadVaultAssets(record.id)))).flat();
+      const assets = cachedGallery ?? (await Promise.all(entry.records.map(record => loadVaultAssets(record.id, record.kind === 'invoice' ? record : undefined)))).flat();
       setOpened({ key: entry.key, assets });
       setError(assets.length ? '' : 'No files attached to this record.');
     } catch {

@@ -885,6 +885,12 @@ def _folder_manifests(folder, connection=None):
 
 
 def _flat_job_for_source(prior, manifests, default):
+    vehicle_key = 'pc:vehicle-' + str(default.get('vehicle_id')) + ':'
+    if prior.get('vehicle_level') or str(prior.get('key', '')).startswith(vehicle_key):
+        if not str(prior.get('key', '')).startswith(vehicle_key):
+            raise ValueError('Vehicle photo receipt belongs to a different vehicle')
+        return {**default, 'job_id': None, 'profile_only': True,
+                'job_date': prior.get('occurred_on') or default['job_date']}
     job_id = prior.get('job_id')
     if not job_id and str(prior.get('key', '')).startswith('pc:'):
         job_id = prior['key'].split(':')[1]
@@ -1170,9 +1176,41 @@ def manifest_from_job(connection, job, vehicle=None, customer_name=None):
     raise ValueError('The workshop job has no valid owner mode')
 
 
+def sync_manifest_for(folder, connection):
+    """A verified vehicle can receive photos without inventing a workshop visit."""
+    marker = _read_vehicle_workspace(folder)
+    if not marker or not marker.get('awaiting_job') or (folder / 'psi-job.json').exists():
+        return manifest_for(folder, connection)
+    identity = marker.get('identity', [])
+    owner = _read_customer_marker(folder.parent)
+    project = urllib.parse.urlparse(connection.url).hostname.split('.')[0] if connection else None
+    if (not connection or marker.get('pending_merge') or len(identity) != 4
+            or identity[:3] != [project, 'customer_id', owner.get('customer_id')]
+            or owner.get('owner_type') != 'app' or owner.get('project_ref') != project):
+        raise ValueError('Vehicle photo workspace ownership requires review')
+    customer_id, vehicle_id = (str(uuid.UUID(value)) for value in identity[2:])
+    cached = getattr(connection, 'profile_scope_rows', {}).get((customer_id, vehicle_id))
+    if cached:
+        customers, vehicles = [cached['customer']], [cached['vehicle']]
+    else:
+        customers = connection.call('/rest/v1/customer_profiles?select=user_id,account_state&user_id=eq.' + customer_id)
+        vehicles = connection.call('/rest/v1/customer_vehicles?select=*&id=eq.' + vehicle_id
+            + '&customer_id=eq.' + customer_id + '&archived_at=is.null')
+    if (len(customers) != 1 or customers[0].get('user_id') != customer_id or customers[0].get('account_state') != 'active' or len(vehicles) != 1
+            or vehicles[0].get('id') != vehicle_id or vehicles[0].get('customer_id') != customer_id or vehicles[0].get('archived_at')):
+        raise ValueError('Vehicle photo workspace no longer has its verified active owner')
+    vehicle = vehicles[0]
+    if re.sub(r'[^A-Z0-9]', '', vehicle.get('registration', '').upper()) != marker.get('description', [''])[0]:
+        raise ValueError('Vehicle photo registration changed; PSI review required')
+    return {'schema': 1, 'profile_only': True, 'project_ref': project, 'customer_id': customer_id,
+        'vehicle_id': vehicle_id, 'job_id': None, 'job_date': date.today().isoformat(),
+        'registration': vehicle['registration']}
+
+
 def sync_registered_profile_folders(root, connection, customers, vehicles):
     """Prepare completed app profiles without inventing a job or upload authority."""
     project_ref = urllib.parse.urlparse(connection.url).hostname.split('.')[0]
+    connection.profile_scope_rows = {}
     prepared, errors = [], []
     vehicles_by_customer = {}
     for vehicle in vehicles:
@@ -1202,6 +1240,7 @@ def sync_registered_profile_folders(root, connection, customers, vehicles):
             check_pause(connection)
             try:
                 vehicle_id = str(uuid.UUID(vehicle['id']))
+                connection.profile_scope_rows[(customer_id, vehicle_id)] = {'customer': customer, 'vehicle': vehicle}
                 if not str(vehicle.get('registration') or '').strip():
                     raise ValueError('Registered vehicle has no registration; PSI review required')
                 profile = {
@@ -1352,8 +1391,9 @@ def local_folder_scan(root):
                                     or marker.get('identity', [])[:3] != expected_identity
                                     or len(marker.get('identity', [])) != 4):
                                 raise ValueError('Registered vehicle profile ownership does not match')
-                            # Local files remain untouched until a real verified
-                            # workshop job can supply their visit attribution.
+                            # Photos attach directly to the verified vehicle;
+                            # other categories still retain their visit rules.
+                            jobs.append(child)
                             continue
                         if visits.is_symlink() or not visits.is_dir():
                             raise ValueError('Invalid vehicle Jobs directory')
@@ -1911,7 +1951,8 @@ def _object_suffix(mime):
 
 def invoice_identity(value):
     """Return a conservative invoice key only for filenames carrying an INV number."""
-    compact = re.sub(r'[^A-Z0-9]+', '', Path(value).stem.upper())
+    label = re.sub(r'\s+\([0-9]+\)$', '', Path(value).stem)
+    compact = re.sub(r'[^A-Z0-9]+', '', label.upper())
     for prefix in ('XEROINVOICE', 'INVOICE', 'XERO'):
         if compact.startswith(prefix):
             compact = compact[len(prefix):]
@@ -1932,6 +1973,21 @@ def published_invoice_for_job(connection, job_id, filename):
     matches = [record for record in connection.call(path) if invoice_identity(record.get('title', '')) == identity]
     if len(matches) > 1:
         raise ValueError('More than one published copy of this invoice needs PSI review')
+    return matches[0] if matches else None
+
+
+def published_invoice_for_vehicle(connection, manifest, filename):
+    identity = invoice_identity(filename)
+    if not identity:
+        return None
+    rows = connection.call('/rest/v1/vault_records?select=id,title,job_id,customer_id,vehicle_id'
+        '&kind=eq.invoice&published_at=not.is.null&invoice_canonical_id=is.null&job_id=not.is.null'
+        '&customer_id=eq.' + manifest['customer_id'] + '&vehicle_id=eq.' + manifest['vehicle_id'])
+    matches = [r for r in rows if invoice_identity(r.get('title', '')) == identity]
+    if any(r.get('customer_id') != manifest['customer_id'] or r.get('vehicle_id') != manifest['vehicle_id'] for r in rows):
+        raise ValueError('Invoice lookup returned a different verified owner')
+    if len(matches) > 1:
+        raise ValueError('Multiple canonical invoices need PSI review')
     return matches[0] if matches else None
 
 
@@ -2097,11 +2153,11 @@ def sync_portal_photos(folder, connection):
     marker = _read_vehicle_workspace(folder)
     if marker and marker.get('pending_merge'):
         raise ValueError('Folder consolidation is not complete; existing uploads remain protected')
-    manifest = manifest_for(folder, connection)
+    manifest = sync_manifest_for(folder, connection)
     if manifest.get('schema') == 2:
         return 0
-    manifests = [manifest] + linked_job_manifests(folder, manifest, connection)
-    job_ids = {item['job_id'] for item in manifests}
+    manifests = [manifest] + ([] if manifest.get('profile_only') else linked_job_manifests(folder, manifest, connection))
+    job_ids = {item['job_id'] for item in manifests} | {None}
     destination = folder / 'Workshop photos'
     if destination.is_symlink():
         raise ValueError('Photos folder must not be a symlink')
@@ -2223,7 +2279,7 @@ def configure_report_scan(connection, folders):
             marker = _read_vehicle_workspace(folder)
             if marker and marker.get('pending_merge'):
                 continue
-            manifest = manifest_for(folder, connection)
+            manifest = sync_manifest_for(folder, connection)
             if manifest['schema'] == 1:
                 scopes.add((manifest['customer_id'], manifest['vehicle_id']))
         except (OSError, ValueError):
@@ -2291,19 +2347,27 @@ def _download_payload(content, mime):
 
 
 def _save_report_download(folder, category, source, revision, filename, content_fn, state, manifest,
-                          record_id, connection, notes=None, source_reference=None):
+                          record_id, connection, notes=None, source_reference=None, invoice_history=None):
     """Receipt before atomic visibility: a crash cannot turn a download into a new upload."""
     destination = folder / category
+    if invoice_history:
+        if category != 'Invoice archive' or not re.fullmatch(r'INV[0-9]{3,8}', invoice_history):
+            raise ValueError('Invalid invoice history identity')
+        destination = folder / '.psi-invoice-history' / invoice_history
+        if (folder / '.psi-invoice-history').is_symlink():
+            raise ValueError('Invoice history must not use symlinks')
     if destination.is_symlink():
         raise ValueError('Report category must not be a symlink')
-    destination.mkdir(exist_ok=True)
+    destination.mkdir(parents=True, exist_ok=True)
+    if invoice_history:
+        hide_windows_folder(folder / '.psi-invoice-history')
     state_path = folder / '.psi-upload-status.json'
     receipts = state.setdefault('_cloud_downloads', {})
     receipt = receipts.get(source, {})
     matched = None
     expected_local_digest = None
     relative = receipt.get('path', '')
-    if relative and Path(relative).parts[:-1] == (category,) and Path(relative).name:
+    if relative and Path(relative).parts[:-1] == destination.relative_to(folder).parts and Path(relative).name:
         local = folder / relative
         if (receipt.get('revision') == revision and local.is_file() and not local.is_symlink()
                 and local.stat().st_size <= 40 * 1024 * 1024
@@ -2424,9 +2488,11 @@ def sync_portal_records(folder, connection):
     marker = _read_vehicle_workspace(folder)
     if marker and marker.get('pending_merge'):
         raise ValueError('Folder consolidation is not complete; no reports downloaded')
-    primary = manifest_for(folder, connection)
+    primary = sync_manifest_for(folder, connection)
     if primary['schema'] == 2:
         return 0
+    if primary.get('profile_only'):
+        return sync_portal_photos(folder, connection)
     manifests = {m['job_id']: m for m in [primary] + linked_job_manifests(folder, primary, connection)}
     downloaded = 0
     state_path = folder / '.psi-upload-status.json'
@@ -2448,6 +2514,9 @@ def sync_portal_records(folder, connection):
     attached = set()
     assets = _report_rows(connection, 'vault_assets', primary, select='*,vault_records!inner(kind,published_at)',
                           filters='&ready=eq.true&vault_records.published_at=not.is.null&vault_records.kind=neq.media')
+    # Canonical invoice PDFs are verified first. Earlier records keep their
+    # assets and visit links, but their local copies go to recoverable history.
+    assets.sort(key=lambda a: bool(by_id.get(a['record_id'], {}).get('invoice_canonical_id')))
     for asset in assets:
         record = by_id.get(asset['record_id'])
         if not record or not asset.get('ready'):
@@ -2459,7 +2528,8 @@ def sync_portal_records(folder, connection):
         title = title or asset.get('caption') or record['title'] or asset['id']
         save(REPORT_CATEGORIES[record['kind']], 'vault_asset:' + asset['id'], _report_revision(asset), title,
              lambda a=asset: (read_cloud_photo(connection, a, primary)[0], a['mime_type']),
-             manifests[record['job_id']], record['id'], source_reference=record.get('source_reference'))
+             manifests[record['job_id']], record['id'], source_reference=record.get('source_reference'),
+             invoice_history=invoice_identity(record['title']) if record.get('invoice_canonical_id') else None)
     for record in by_id.values():
         if record['kind'] != 'service' and record['id'] in attached:
             continue
@@ -2506,7 +2576,82 @@ def sync_portal_records(folder, connection):
         errors.append('Workshop photos: ' + str(error))
     if errors:
         raise ValueError('Report downloads need review: ' + '; '.join(errors))
+    state = json.loads(state_path.read_text()) if state_path.exists() else state
+    archive_invoice_revisions(folder, state, by_id, assets)
     return downloaded
+
+
+def archive_invoice_revisions(folder, state, records, assets):
+    """One visible current PDF; all previous bytes and routes remain recoverable."""
+    directory = folder / 'Invoice archive'
+    if not directory.is_dir() or directory.is_symlink():
+        return []
+    moved = []
+    for root in records.values():
+        number = invoice_identity(root.get('title', ''))
+        if root['kind'] != 'invoice' or root.get('invoice_canonical_id') or not number:
+            continue
+        current = [a for a in assets if a['record_id'] == root['id'] and a.get('ready') and a['mime_type'] == 'application/pdf']
+        if len(current) != 1:
+            continue
+        digest = current[0]['sha256']
+        files = [p for p in directory.iterdir() if p.is_file() and not p.is_symlink()
+                 and p.suffix.lower() == '.pdf' and invoice_identity(p.name) == number]
+        if not any(hashlib.sha256(p.read_bytes()).hexdigest() == digest for p in files):
+            continue  # Never retire a file before its verified current PDF exists.
+        related = {root['id']} | {r['id'] for r in records.values() if r.get('invoice_canonical_id') == root['id']}
+        for path in files:
+            relative = str(path.relative_to(folder)); prior = state.get(relative, {})
+            if prior.get('status') != 'uploaded' or prior.get('record_id') not in related:
+                continue
+            before = (path.stat().st_size, path.stat().st_mtime_ns)
+            raw_digest = hashlib.sha256(path.read_bytes()).hexdigest()
+            if raw_digest == digest or time.time() - path.stat().st_mtime < 5:
+                continue
+            history = folder / '.psi-invoice-history'
+            target_dir = history / number
+            if history.is_symlink() or target_dir.is_symlink():
+                raise ValueError('Invoice history must not use symlinks')
+            target_dir.mkdir(parents=True, exist_ok=True)
+            hide_windows_folder(history)
+            recovery = target_dir / '.recovery'
+            recovery.mkdir(exist_ok=True)
+            if recovery.is_symlink():
+                raise ValueError('Invoice recovery must not use symlinks')
+            checkpoint_key = hashlib.sha256(relative.encode('utf-8')).hexdigest()[:16] + '-' + raw_digest
+            backup = recovery / (checkpoint_key + '.pdf')
+            if backup.is_symlink():
+                raise ValueError('Invoice recovery copy must not use symlinks')
+            if not backup.exists():
+                shutil.copy2(path, backup)
+            if hashlib.sha256(backup.read_bytes()).hexdigest() != raw_digest:
+                raise ValueError('Invoice recovery checksum failed')
+            target = _available_destination(target_dir, path.name)
+            journal = {'original_path': relative, 'history_path': str(target.relative_to(folder)),
+                'backup_path': str(backup.relative_to(folder)), 'sha256': raw_digest,
+                'canonical_record_id': root['id'], 'prior_status': prior, 'state': 'planned'}
+            journal_path = recovery / (checkpoint_key + '.json')
+            if journal_path.is_symlink():
+                raise ValueError('Invoice recovery journal must not use symlinks')
+            atomic_json(journal_path, journal)
+            if before != (path.stat().st_size, path.stat().st_mtime_ns) or hashlib.sha256(path.read_bytes()).hexdigest() != raw_digest:
+                raise ValueError('Invoice changed during recovery; originals preserved')
+            path.rename(target)
+            if hashlib.sha256(target.read_bytes()).hexdigest() != raw_digest:
+                raise ValueError('Retained invoice revision checksum failed')
+            history_relative = str(target.relative_to(folder))
+            state[history_relative] = {**prior, 'invoice_history': True}
+            state.pop(relative, None)
+            for receipt in state.get('_cloud_downloads', {}).values():
+                if receipt.get('path') == relative and receipt.get('sha256') == raw_digest:
+                    receipt['path'] = history_relative
+            state.setdefault('_invoice_revisions', {})[history_relative] = journal
+            atomic_json(folder / '.psi-upload-status.json', state)
+            journal['state'] = 'complete'
+            atomic_json(journal_path, journal)
+            atomic_json(folder / '.psi-upload-status.json', state)
+            moved.append(journal)
+    return moved
 
 
 def mark_folder_review(folder, error):
@@ -2529,8 +2674,8 @@ def process_job(folder, connection=None):
     marker = _read_vehicle_workspace(folder)
     if marker and marker.get('pending_merge'):
         raise ValueError('Folder consolidation is not complete; no files uploaded')
-    default_manifest = manifest_for(folder, connection)
-    linked = linked_job_manifests(folder, default_manifest, connection)
+    default_manifest = sync_manifest_for(folder, connection)
+    linked = [] if default_manifest.get('profile_only') else linked_job_manifests(folder, default_manifest, connection)
     manifests = {item['job_id']: item for item in [default_manifest] + linked}
     migrate_category_folders(folder)
     consolidate_photo_folders(folder)
@@ -2545,6 +2690,8 @@ def process_job(folder, connection=None):
     if connection:
         archive_exact_source_duplicates(folder, state, connection)
     for category, (kind, phase, category_key) in CATEGORIES.items():
+        if default_manifest.get('profile_only') and category != 'Workshop photos':
+            continue
         category_path = folder / category
         if not category_path.is_dir() or category_path.is_symlink():
             continue
@@ -2559,6 +2706,7 @@ def process_job(folder, connection=None):
             if time.time() - path.stat().st_mtime < 5:
                 continue
             selected_job_id = None
+            manifest = None
             try:
                 manifest = _flat_job_for_source(state.get(relative, {}), manifests, default_manifest)
                 selected_job_id = manifest['job_id']
@@ -2588,9 +2736,10 @@ def process_job(folder, connection=None):
                 visual = photo_signature(content) if kind == 'media' and mime.startswith('image/') else None
                 if before != (path.stat().st_size, path.stat().st_mtime_ns):
                     continue
-                source_key = f'pc:{manifest["job_id"]}:{category_key}:{digest}'
+                source_owner = manifest['job_id'] or ('vehicle-' + manifest['vehicle_id'])
+                source_key = f'pc:{source_owner}:{category_key}:{digest}'
                 if (prior.get('key') == source_key or str(prior.get('key', '')).endswith(':' + digest)) and prior.get('status') == 'uploaded':
-                    state[relative] = _source_state(source_key, 'uploaded', before)
+                    state[relative] = {**prior, **_source_state(source_key, 'uploaded', before)}
                     continue
                 if connection and not workshop_only and kind == 'media':
                     duplicate = None
@@ -2616,14 +2765,7 @@ def process_job(folder, connection=None):
                         atomic_json(state_path, state)
                         continue
                 if connection and not workshop_only and kind == 'invoice':
-                    published_invoice = published_invoice_for_job(connection, manifest['job_id'], path.name)
-                    for linked_manifest in manifests.values():
-                        if linked_manifest['job_id'] == manifest['job_id']:
-                            continue
-                        other = published_invoice_for_job(connection, linked_manifest['job_id'], path.name)
-                        if other and published_invoice:
-                            raise ValueError('Multiple published invoices in linked workspace need PSI review')
-                        published_invoice = other or published_invoice
+                    published_invoice = published_invoice_for_vehicle(connection, manifest, path.name)
                     if published_invoice:
                         state[relative] = _source_state(
                             source_key, 'uploaded', before,
@@ -2646,7 +2788,9 @@ def process_job(folder, connection=None):
                 else:
                     existing = connection.call('/rest/v1/vault_records?select=*&source_reference=eq.' + urllib.parse.quote(source_key, safe=''))
                     if existing and existing[0]['published_at']:
-                        state[relative] = _source_state(source_key, 'uploaded', before)
+                        if existing[0]['customer_id'] != manifest['customer_id'] or existing[0]['vehicle_id'] != manifest['vehicle_id']:
+                            raise ValueError('Existing upload belongs to another verified owner')
+                        state[relative] = _source_state(source_key, 'uploaded', before, record_id=existing[0]['id'])
                         atomic_json(state_path, state)
                         continue
                     if existing:
@@ -2678,10 +2822,12 @@ def process_job(folder, connection=None):
                         connection.call('/rest/v1/vault_assets?id=eq.' + asset['id'], 'PATCH', {'ready': True})
                     from datetime import datetime, timezone
                     connection.call('/rest/v1/vault_records?id=eq.' + record['id'], 'PATCH', {'published_at': datetime.now(timezone.utc).isoformat()})
-                    state[relative] = _source_state(source_key, 'uploaded', before)
+                    state[relative] = _source_state(source_key, 'uploaded', before, record_id=record['id'])
             except Exception as error:
                 state[relative] = {**state.get(relative, {}), 'status': 'needs_review', 'error': str(error)}
             finally:
+                if relative in state and manifest and manifest.get('profile_only'):
+                    state[relative].update({'vehicle_level': True, 'job_id': None, 'occurred_on': manifest['job_date']})
                 if relative in state and selected_job_id is not None:
                     state[relative].setdefault('job_id', selected_job_id)
                     atomic_json(state_path, state)

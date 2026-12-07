@@ -117,7 +117,10 @@ class WorkshopImporterTests(unittest.TestCase):
         def read_only(path, method='GET', **kwargs):
             self.assertEqual(method, 'GET')
             self.assertTrue(path.startswith('/rest/v1/vault_records?'))
-            return [{'id': 'existing-invoice', 'title': 'Xero invoice INV-1649'}] if linked['job_id'] in path else []
+            self.assertIn('customer_id=eq.' + self.manifest['customer_id'], path)
+            self.assertIn('vehicle_id=eq.' + self.manifest['vehicle_id'], path)
+            return [{'id': 'existing-invoice', 'title': 'Xero invoice INV-1649',
+                     'customer_id': self.manifest['customer_id'], 'vehicle_id': self.manifest['vehicle_id']}]
         connection.call = read_only
         state = process_job(primary, connection)
         entry = state[str(pdf.relative_to(primary))]

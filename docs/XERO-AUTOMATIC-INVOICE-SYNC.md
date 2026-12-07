@@ -14,6 +14,8 @@ Parts only records have no workshop job. They do not activate an upload folder. 
 
 ## Processing and Rewards
 
+The importer checks existing published vault invoices across the exact customer and vehicle, including different workshop jobs. Earlier records point to one canonical invoice and retain their original assets and visits. Desktop downloads keep the canonical PDF visible and preserve prior PDFs and receipts in recoverable history. The app reads one main entry and offers the earlier files within it. This grouping does not merge jobs, transfer ownership, cross a parts-only boundary or replay Rewards.
+
 The existing signed webhook and five minute scheduler drive processing. A completed profile or vehicle wakes only compatible held invoices, retaining active worker leases and advancing their revision. Every retry refetches authoritative Xero evidence. Source references and invoice identity checks prevent duplicate publication.
 
 Verified contact links continue to wake the existing Rewards worker. No second award path is added. Existing earning start dates, real paid receipt dates, multipliers, reversals and invoice-keyed ledger remain authoritative. A held bonus does not replay already credited standard points.

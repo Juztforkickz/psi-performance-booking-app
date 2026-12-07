@@ -191,15 +191,21 @@ async function findPublishedWorkshopInvoice(
   invoiceNumber: string,
   occurredOn: string,
   confirmedJobId?: string | null,
+  customerId?: string,
+  vehicleId?: string,
 ) {
   const normalizedReference = ` ${reference.toUpperCase().replace(/[^A-Z0-9]+/gu, ' ').trim()} `;
   const titles = [`Invoice ${invoiceNumber}`, `Xero invoice ${invoiceNumber}`];
   let query = admin
     .from('vault_records')
-    .select('id,job_id,customer_id,vehicle_id,title,occurred_on,published_at,created_at')
+    .select('id,job_id,customer_id,vehicle_id,title,occurred_on,published_at,created_at,invoice_canonical_id')
     .eq('kind', 'invoice')
     .not('published_at', 'is', null);
-  if (uuid(confirmedJobId)) {
+  if (uuid(customerId) && uuid(vehicleId)) {
+    query = query.eq('customer_id', customerId).eq('vehicle_id', vehicleId).is('invoice_canonical_id', null);
+    query = uuid(confirmedJobId) ? query.not('job_id', 'is', null) : query.is('job_id', null);
+    query = query.order('created_at', { ascending: true }).limit(500);
+  } else if (uuid(confirmedJobId)) {
     query = query.eq('job_id', confirmedJobId).order('created_at', { ascending: true }).limit(200);
   } else {
     query = query.in('title', titles).limit(3);
@@ -207,7 +213,7 @@ async function findPublishedWorkshopInvoice(
   const { data: records, error: recordError } = await query;
   if (recordError) throw new Error('workshop_invoice_duplicate_lookup_failed');
   if (!records?.length) return null;
-  if (uuid(confirmedJobId)) {
+  if ((uuid(customerId) && uuid(vehicleId)) || uuid(confirmedJobId)) {
     return selectExistingInvoiceByIdentity(records, invoiceNumber, record => record.title);
   }
 
@@ -534,14 +540,17 @@ async function importInvoice(admin: SupabaseClient, queued: QueueRow) {
       invoiceNumber,
       occurredOn,
       matched.jobId,
+      matched.customerId,
+      matched.vehicleId,
     ) : null,
     findExistingVehicleInvoice(admin, matched.customerId, matched.vehicleId, invoiceNumber),
   ]);
   if (publishedMatchedInvoice) {
     if (publishedMatchedInvoice.customer_id !== matched.customerId || publishedMatchedInvoice.vehicle_id !== matched.vehicleId
       || (queued.record_id && queued.record_id !== publishedMatchedInvoice.id)) throw new Error('xero_saved_record_target_mismatch');
-    await fillMissingInvoiceOdometer(admin, matched, invoice, publishedMatchedInvoice.id);
-    if (matched.jobId) await syncServiceCompletionCandidate(admin, { ...matched, jobId: matched.jobId }, invoice, publishedMatchedInvoice.id);
+    const retainedMatch = { ...matched, jobId: publishedMatchedInvoice.job_id };
+    await fillMissingInvoiceOdometer(admin, retainedMatch, invoice, publishedMatchedInvoice.id);
+    if (retainedMatch.jobId) await syncServiceCompletionCandidate(admin, { ...retainedMatch, jobId: retainedMatch.jobId }, invoice, publishedMatchedInvoice.id);
     await setQueue(admin, queued, {
       status: 'imported',
       job_id: publishedMatchedInvoice.job_id,

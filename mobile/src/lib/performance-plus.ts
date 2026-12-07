@@ -21,6 +21,7 @@ export function reportSectionCount(counts: Partial<Record<ReportKind, number>>, 
   return (counts[section] ?? 0) + (section === 'document' ? counts.modification ?? 0 : 0);
 }
 export type VaultRecord = {
+  invoice_canonical_id?: string | null;
   odometer_km?: number | null; odometer_recorded_on?: string | null;
   id: string; customer_id: string; vehicle_id: string; job_id: string | null; kind: ReportKind;
   title: string; notes: string; occurred_on: string; power_kw: number | null; torque_nm: number | null;
@@ -77,7 +78,7 @@ export async function loadVaultOverview(vehicleId?: string) {
   return data;
 }
 export async function loadVaultRecords(vehicleId: string) {
-  const { data, error } = await vaultClient().from('vault_records').select('*').eq('vehicle_id', vehicleId).not('published_at', 'is', null).order('occurred_on', { ascending: false }).limit(200);
+  const { data, error } = await vaultClient().from('vault_records').select('*').eq('vehicle_id', vehicleId).is('invoice_canonical_id', null).not('published_at', 'is', null).order('occurred_on', { ascending: false }).limit(200);
   if (error) throw error;
   const legacy = await getSupabaseClient().from('invoices').select('*').eq('vehicle_id', vehicleId).is('archived_at', null).order('invoice_date', { ascending: false }).limit(200);
   if (legacy.error) throw legacy.error;
@@ -115,7 +116,7 @@ export async function loadVaultRecords(vehicleId: string) {
   }));
   return [...data ?? [], ...invoices, ...results, ...history, ...future, ...supportingFiles].sort((a, b) => b.occurred_on.localeCompare(a.occurred_on));
 }
-export async function loadVaultAssets(recordId: string) {
+export async function loadVaultAssets(recordId: string, invoiceOwner?: Pick<VaultRecord, 'customer_id' | 'vehicle_id'>) {
   if (recordId.startsWith('document:')) {
     const { data: f, error } = await getSupabaseClient().from('vehicle_files').select('*')
       .eq('id', recordId.slice(9)).eq('file_kind', 'repair_document').is('archived_at', null).maybeSingle();
@@ -140,8 +141,18 @@ export async function loadVaultAssets(recordId: string) {
     if (error) throw error;
     return (data ?? []).map(f => ({ id: `legacy:${f.id}`, record_id: recordId, customer_id: f.customer_id, vehicle_id: f.vehicle_id, object_path: f.object_path, thumbnail_path: null, mime_type: f.mime_type, size_bytes: f.file_size_bytes, sha256: '', caption: 'PSI invoice', phase: null, ready: true, created_at: f.created_at, created_by: f.created_by })) as VaultAsset[];
   }
-  const { data, error } = await vaultClient().from('vault_assets').select('*').eq('record_id', recordId).eq('ready', true).order('created_at');
+  let ids = [recordId];
+  if (invoiceOwner) {
+    const aliases = await vaultClient().from('vault_records').select('id')
+      .eq('customer_id', invoiceOwner.customer_id).eq('vehicle_id', invoiceOwner.vehicle_id)
+      .eq('kind', 'invoice').eq('invoice_canonical_id', recordId).not('published_at', 'is', null);
+    if (aliases.error) throw aliases.error;
+    ids = [...ids, ...(aliases.data ?? []).map(r => r.id)];
+  }
+  const { data, error } = await vaultClient().from('vault_assets').select('*').in('record_id', ids).eq('ready', true).order('created_at', { ascending: false });
   if (error) throw error;
-  return data ?? [];
+  return (data ?? []).map(asset => invoiceOwner && ids.length > 1
+    ? { ...asset, caption: `${asset.record_id === recordId ? 'Current invoice' : 'Earlier file'} · ${asset.caption || 'Invoice PDF'}` }
+    : asset);
 }
 export function aud(cents: number) { return new Intl.NumberFormat('en-AU', { style: 'currency', currency: 'AUD' }).format(cents / 100) + ' AUD'; }

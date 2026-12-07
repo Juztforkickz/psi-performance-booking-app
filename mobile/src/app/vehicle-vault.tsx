@@ -41,7 +41,7 @@ function groupVaultEntries(records: VaultRecord[], filter: ReportSection | null)
   const visitGroups = new Map<string, VaultEntry>();
   for (const record of records) {
     if (filter && !recordMatchesReportSection(record.kind, filter)) continue;
-    const groupByVisit = record.kind === 'media' || !!record.job_id && ATTACHMENT_KINDS.has(record.kind);
+    const groupByVisit = record.kind === 'media' || record.kind !== 'invoice' && !!record.job_id && ATTACHMENT_KINDS.has(record.kind);
     if (!groupByVisit) {
       entries.push({ key: record.id, primary: record, records: [record] });
       continue;
@@ -108,7 +108,7 @@ function VehicleVaultContent() {
     setOpened(null);
     setLoadingEntry(entry.key);
     try {
-      const batches = await Promise.all(entry.records.map(record => loadVaultAssets(record.id)));
+      const batches = await Promise.all(entry.records.map(record => loadVaultAssets(record.id, record.kind === 'invoice' ? record : undefined)));
       const assets = batches.flat();
       setOpened({ key: entry.key, assets });
       if (!assets.length) setError('No files are attached to this record yet.'); else setError('');
@@ -141,7 +141,7 @@ function VehicleVaultContent() {
       const noteExpanded = expandedNote === entry.key;
       const fileCount = expanded ? opened.assets.length : entry.records.length;
       const displayTitle = entry.records.length > 1 && hasAttachments ? GROUP_TITLES[record.kind as keyof typeof GROUP_TITLES] : isGallery ? 'Workshop photos' : record.title;
-      const fileLabel = isGallery ? `${fileCount} ${fileCount === 1 ? 'photo' : 'photos'} from this workshop visit` : entry.records.length > 1 ? `${fileCount} attached ${fileCount === 1 ? 'file' : 'files'} from this workshop visit` : record.notes;
+      const fileLabel = isGallery ? `${fileCount} ${fileCount === 1 ? 'photo' : 'photos'}${record.job_id ? ' from this workshop visit' : ' for this vehicle'}` : entry.records.length > 1 ? `${fileCount} attached ${fileCount === 1 ? 'file' : 'files'} from this workshop visit` : record.notes;
       const actionLabel = isGallery ? expanded ? 'Hide photos' : `View all ${fileCount} photos`
         : expanded ? 'Hide attached files' : record.kind === 'dyno' ? 'View dyno files'
         : record.kind === 'invoice' ? 'View invoice' : 'View attached files';

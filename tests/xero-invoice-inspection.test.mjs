@@ -43,6 +43,8 @@ function inspectionHost({ invoiceChanges = {}, status = 'needs_review', changedD
     },
   };
   const modules = {
+    '../_shared/xero-automatic-match.ts': {},
+    '../_shared/rewards-payments.ts': {},
     '../_shared/xero-invoice-date.ts': { xeroInvoiceDate },
     '../_shared/xero-invoice-dedupe.ts': { selectExistingInvoiceByIdentity },
     '../_shared/xero-sync-decision.ts': { waitingInvoiceRefreshReason, reviewNotificationRequired },
