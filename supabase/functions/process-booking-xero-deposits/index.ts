@@ -23,6 +23,8 @@ import {
   verifyStripeDeposit,
 } from "../_shared/xero-deposit-policy.ts";
 import { xeroInvoiceDate } from '../_shared/xero-invoice-date.ts';
+import { processVerifiedBankDeposit } from '../_shared/xero-bank-deposit.ts';
+import { bankDepositStore } from '../_shared/xero-bank-deposit-store.ts';
 
 type Row = Record<string, any>;
 // Account identities verified in the approved PSI reconciliation. No client supplied accounts.
@@ -73,7 +75,7 @@ async function access(admin: SupabaseClient) {
     if (saved.error) throw new Error("xero_refresh_conflict");
     committed = true;
     requireDepositScopes(scope);
-    return refreshed.access_token;
+    return { token: refreshed.access_token, scope };
   } finally {
     if (!committed) {
       await admin.rpc("release_xero_refresh", {
@@ -575,6 +577,9 @@ Deno.serve(async (request) => {
   if (!["status", "enable", "disable", "process_queue"].includes(body.action)) {
     return json({ error: "invalid_action" }, 400);
   }
+  if (body.paymentAttemptId !== undefined && (body.action !== 'process_queue' || !uuid(body.paymentAttemptId))) {
+    return json({ error: 'invalid_payment_attempt_target' }, 400);
+  }
   const admin = createClient(
     env("SUPABASE_URL"),
     env("SUPABASE_SERVICE_ROLE_KEY"),
@@ -627,6 +632,7 @@ Deno.serve(async (request) => {
     );
     return json({
       enabled: configuration.data.enabled,
+      bankTransferEnabled: configuration.data.bank_transfer_enabled === true,
       counts: (queue.data ?? []).reduce(
         (counts: Row, r: Row) => ({
           ...counts,
@@ -651,7 +657,8 @@ Deno.serve(async (request) => {
     if (body.action === "process_queue" && !configuration.data.enabled) {
       return json({ enabled: false, processed: 0 });
     }
-    const api = xero(await access(admin));
+    const connection = await access(admin);
+    const api = xero(connection.token);
     const incomeVerified = await verifyAccounts(api);
     if (body.action === "enable") {
       const enabled = await admin.from("booking_xero_deposit_config").update({
@@ -665,12 +672,14 @@ Deno.serve(async (request) => {
       if (enabled.error) throw new Error("deposit_configuration_unavailable");
       return json({ enabled: true });
     }
-    const due = await admin.from("booking_xero_deposit_sync").select(
+    let dueQuery = admin.from("booking_xero_deposit_sync").select(
       "payment_attempt_id",
     ).in("status", ["pending", "waiting_invoice", "failed"]).lte(
       "available_at",
       now(),
     ).order("available_at").limit(1);
+    if (body.paymentAttemptId) dueQuery = dueQuery.eq('payment_attempt_id', body.paymentAttemptId);
+    const due = await dueQuery;
     if (due.error) throw new Error("deposit_queue_unavailable");
     const results = [];
     for (const candidate of due.data ?? []) {
@@ -680,7 +689,16 @@ Deno.serve(async (request) => {
       if (claim.error || !claim.data) continue;
       const row = claim.data;
       try {
-        await processDeposit(admin, api, row, incomeVerified);
+        if (row.bank_receipt_id) {
+          const config = configuration.data;
+          await processVerifiedBankDeposit(api, bankDepositStore(admin, row, values => save(admin, row, values)), row, {
+            enabled: config.bank_transfer_enabled === true, tenantId: PSI.tenant,
+            bankAccountId: config.bank_transfer_account_id, incomeCode: config.bank_transfer_income_code,
+            taxType: config.bank_transfer_tax_type, contactWritesAllowed: (connection.scope ?? '').split(/\s+/).includes('accounting.contacts'),
+          });
+        } else {
+          await processDeposit(admin, api, row, incomeVerified);
+        }
       } catch (error) {
         const code = error instanceof Error && /^[a-z_]+$/u.test(error.message)
           ? error.message
