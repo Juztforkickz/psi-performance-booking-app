@@ -10,6 +10,7 @@
     "build": "vinext build",
     "start": "vinext start",
     "test": "npm run build && node --test tests/*.test.mjs",
+    "test:bank-deposits": "node --test --test-concurrency=2 tests/bank-deposit-xero.test.mjs tests/bank-deposit-endpoint.test.mjs tests/xero-deposit-policy.test.mjs tests/mobile-payment-contract.test.mjs tests/deposit-pricing.test.mjs tests/calendar-xero-integration.test.mjs tests/approval-first-backend.test.mjs tests/diagnostics-booking.test.mjs tests/customer-auth-client.test.mjs tests/booking-deposit-email.test.mjs",
     "lint": "eslint app db worker vite.config.ts",
     "db:generate": "drizzle-kit generate"
   },
@@ -20,6 +21,7 @@
   },
   "devDependencies": {
     "@cloudflare/vite-plugin": "1.37.1",
+    "@electric-sql/pglite": "0.6.1",
     "@eslint/js": "9.39.4",
     "@next/eslint-plugin-next": "16.2.6",
     "@openai/sites-vite-plugin": "0.1.0",

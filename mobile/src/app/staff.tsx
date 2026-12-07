@@ -11,6 +11,7 @@ import { StaffVehicleHistory } from '@/components/staff-vehicle-history';
 import { StaffPerformanceAccess, StaffVaultReview } from '@/components/staff-vault-publisher';
 import { StaffXeroConnection } from '@/components/staff-xero-connection';
 import { StaffBookingReview } from '@/components/staff-booking-review';
+import { StaffBankDepositStatus } from '@/components/staff-bank-deposit-status';
 import { StaffEventsManager } from '@/components/staff-events-manager';
 import { StaffCarSalesManager } from '@/components/staff-car-sales-manager';
 import { StaffServiceCompletion } from '@/components/staff-service-completion';
@@ -764,6 +765,7 @@ export function StaffWorkspace({
               {!selectedBookingArchived ? <PrimaryButton label="Open workshop actions" onPress={() => setBookingPanel('actions')} /> : null}
               </> : <>
               <StaffBookingReview previewMode={previewMode} booking={booking} onRefresh={onRefresh} onDirtyChange={setBookingDirty} onBusyChange={setBookingBusy} onNoteFocus={focusNote} />
+              {!previewMode ? <StaffBankDepositStatus bookingId={booking.id} bookingState={booking.state} /> : null}
               {!previewMode ? <StaffWorkshopJob key={booking.id} booking={booking} vehicle={vehicle} /> : null}
               {previewMode ? booking.state === 'confirmed' ? <PreviewNotice title="Complete service">Record completed work and publish it to this vehicle. Completion is disabled in the design preview.</PreviewNotice> : ['cancelled', 'completed'].includes(booking.state) ? <PreviewNotice title="Archived booking">This visit is kept in the booking history.</PreviewNotice> : null : <StaffServiceCompletion
                 booking={booking}

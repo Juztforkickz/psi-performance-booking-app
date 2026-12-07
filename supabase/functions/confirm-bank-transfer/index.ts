@@ -1,9 +1,11 @@
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
-import { createClient } from "npm:@supabase/supabase-js@2";
+import { createClient } from "npm:@supabase/supabase-js@2.112.3";
 
 type BankVerificationRequest = {
   bookingId?: unknown;
   transactionReference?: unknown;
+  receivedDate?: unknown;
+  statementLineId?: unknown;
 };
 
 const env = (name: string) => Deno.env.get(name)?.trim() ?? "";
@@ -38,26 +40,28 @@ Deno.serve(async (request) => {
     userClient.auth.getClaims(token),
     userClient.from("staff_members").select("id, status").eq("user_id", userData.user.id).eq("status", "active").maybeSingle(),
   ]);
-  if (!staff || claims?.claims?.aal !== "aal2") return json({ error: "aal2_staff_access_required" }, 403);
+  if (!staff || claims?.claims?.aal !== "aal2" || claims.claims.sub !== userData.user.id) return json({ error: "aal2_staff_access_required" }, 403);
 
   let body: BankVerificationRequest;
   try { body = await request.json(); } catch { return json({ error: "invalid_json" }, 400); }
   const bookingId = typeof body.bookingId === "string" ? body.bookingId : "";
   const transactionReference = typeof body.transactionReference === "string" ? body.transactionReference.trim().toUpperCase() : "";
+  const receivedDate = body.receivedDate === undefined ? null : body.receivedDate;
+  const statementLineId = body.statementLineId === undefined ? null : body.statementLineId;
   if (!/^[0-9a-f-]{36}$/iu.test(bookingId) || !/^[A-Z0-9 ./-]{6,80}$/u.test(transactionReference)) return json({ error: "invalid_bank_verification" }, 400);
+  if (receivedDate !== null && (typeof receivedDate !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(receivedDate))) return json({ error: 'invalid_receipt_date' }, 400);
+  if (statementLineId !== null && (typeof statementLineId !== 'string' || !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(statementLineId))) return json({ error: 'invalid_statement_identity' }, 400);
 
   const admin = createClient(supabaseUrl, serviceKey, { auth: { autoRefreshToken: false, persistSession: false } });
-  const { data: attempt, error: attemptError } = await admin.from("booking_payment_attempts").select("*").eq("booking_request_id", bookingId).eq("provider", "manual_bank_transfer").eq("state", "bank_transfer_pending").maybeSingle();
-  if (attemptError) return json({ error: "payment_lookup_failed" }, 503);
-  if (!attempt) return json({ error: "pending_bank_transfer_not_found" }, 404);
-  const normalizedEvidence = transactionReference.replace(/\s+/gu, "-");
-  const { error } = await admin.rpc("confirm_booking_payment", {
-    p_amount_cents: attempt.amount_cents, p_currency: "AUD", p_paid_at: new Date().toISOString(),
-    p_payload_hash: null, p_payment_attempt_id: attempt.id, p_provider: "manual_bank_transfer",
-    p_provider_event_id: `bank-${attempt.id}-${normalizedEvidence}`.slice(0, 255),
-    p_provider_payment_id: transactionReference, p_provider_receipt_url: null,
+  // The RPC locks bank_transfer_pending, delegates the existing booking payment
+  // confirmation, then records the verified receipt and durable Xero outbox atomically.
+  const { data: confirmation, error } = await admin.rpc("confirm_verified_bank_deposit", {
+    p_booking_id: bookingId, p_transaction_reference: transactionReference,
+    p_verified_by: userData.user.id, p_received_date: receivedDate,
+    p_statement_line_id: statementLineId,
   });
-  if (error) return json({ error: "bank_transfer_confirmation_failed" }, 409);
+  if (error) return json({ error: /^[a-z_]+$/.test(error.message) ? error.message : "bank_transfer_confirmation_failed" }, 409);
+  if (!confirmation?.confirmed || confirmation.bookingId !== bookingId) return json({ error: 'bank_transfer_confirmation_failed' }, 503);
   try {
     await processConfirmedBooking(supabaseUrl, serviceKey, bookingId);
   } catch {
@@ -65,5 +69,5 @@ Deno.serve(async (request) => {
     // Returning a retryable response lets PSI run the same idempotent action again.
     return json({ error: "booking_integrations_pending", bookingId, confirmed: true }, 503);
   }
-  return json({ bookingId, confirmed: true });
+  return json({ bookingId, confirmed: true, xeroStatus: confirmation.xeroStatus, receiptId: confirmation.receiptId });
 });

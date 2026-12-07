@@ -24,7 +24,7 @@ export function StaffXeroConnection() {
       const url = new URL(data.authorizationUrl);
       if (url.origin !== 'https://login.xero.com' || url.pathname !== '/identity/connect/authorize' || url.username || url.password) throw new Error('invalid_destination');
       await Linking.openURL(url.toString());
-      setMessage(deposits ? 'Approve the payment and bank transaction permissions in Xero, then return here to check and enable deposit syncing.' : 'Complete the Xero connection, then check the status here.');
+      setMessage(deposits ? 'Approve the payment, bank transaction and customer contact permissions in Xero, then return here to check deposit syncing.' : 'Complete the Xero connection, then check the status here.');
     } catch { setMessage('Could not open the secure Xero connection. Please try again.'); }
     finally { setBusyAction(''); }
   }
@@ -41,7 +41,7 @@ export function StaffXeroConnection() {
       if (isConnected) {
         const deposit = await getSupabaseClient().functions.invoke('process-booking-xero-deposits', {body:{action:'status'}});
         setDepositStatus(deposit.error ? 'Deposit syncing status is unavailable.' : deposit.data?.enabled
-          ? `Automatic deposit syncing is on. ${deposit.data.counts?.waiting_invoice ?? 0} waiting for a verified invoice. ${deposit.data.counts?.needs_review ?? 0} need owner review.`
+          ? `Stripe deposit syncing is on. Bank transfer syncing is ${deposit.data.bankTransferEnabled ? 'on' : 'off pending reviewed activation'}. ${deposit.data.counts?.waiting_invoice ?? 0} waiting for a verified invoice. ${deposit.data.counts?.needs_review ?? 0} need owner review.`
           : 'Automatic deposit syncing is off. Authorise Xero access, then enable below.');
       }
       if (pending.data?.length) {
@@ -79,7 +79,7 @@ export function StaffXeroConnection() {
         setMessage('Approve deposit syncing access in Xero first. If already approved, check your owner verification and try again.');
         return;
       }
-      setDepositStatus('Automatic deposit syncing is on. Confirmed deposits are checked every five minutes and applied once the booking invoice is verified.');
+      setDepositStatus('Stripe deposit syncing is on. Bank transfers keep their separate reviewed activation. Use Check status to verify both.');
       setMessage('Deposits and actual Stripe fees will sync once per verified booking. Stripe payout bank matching remains separate.');
     } catch { setMessage('Deposit syncing could not be enabled. Check the Xero connection and owner verification.'); }
     finally { setBusyAction(''); }
@@ -100,7 +100,7 @@ export function StaffXeroConnection() {
     <PrimaryButton label={connected ? 'Reconnect or replace Xero' : 'Connect Xero'} disabled={busy} loading={busyAction === 'connect'} onPress={() => void connect()} />
     <View style={styles.protection}>
       <Text style={styles.businessName}>Booking deposit syncing</Text>
-      <Text style={styles.copy}>Allow PSI to credit verified booking deposits against invoices and record the actual Stripe fees. Xero requires your consent for payment and bank transaction access.</Text>
+      <Text style={styles.copy}>Allow PSI to credit verified booking deposits and record actual Stripe fees. Xero requires payment and bank transaction access, plus customer contact permission when a verified customer needs a new contact.</Text>
       <PrimaryButton label="Authorise deposit syncing in Xero" variant="outline" disabled={busy} onPress={() => void connect(true)} />
       <PrimaryButton label="Enable automatic deposit sync" disabled={busy} loading={busyAction === 'deposits'} onPress={() => void enableDeposits()} />
       <Text style={styles.copy}>{depositStatus}</Text>
