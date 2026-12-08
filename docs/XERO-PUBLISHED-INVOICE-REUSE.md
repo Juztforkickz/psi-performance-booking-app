@@ -10,6 +10,6 @@ The PostgreSQL canonical invoice guard, published history protections, entitleme
 
 Validation on 8 December 2026: all 183 tests passed across the Xero invoice, automatic matching, refresh, token and canonical publication suites. The 25 focused parts import checks include existing PC and Xero PDFs, repeated refresh, historical visit dates, ambiguous roots, ownership, ready asset checks and targeted processing.
 
-The normal repository lint installation could not start because installed dependencies are incomplete. The mobile lint runner also lacked the TypeScript parser. No production dependency or package manifest was changed to work around that local tool issue.
+The normal repository lint installation could not start because installed dependencies are incomplete. The mobile lint runner also lacked the TypeScript parser. A separate TypeScript syntax and core ESLint check of the emitted JavaScript and both test files passed with zero errors. No production dependency or package manifest was changed to work around that local tool issue.
 
 Use only the failed, verified invoice queue item for recovery. Snapshot its queue, records and assets first. Recheck the live worker version before deploying. After retry, verify the queue points to the original record, that record and asset hashes and job counts are unchanged, and that no additional Rewards entry or accounting transaction was created.
