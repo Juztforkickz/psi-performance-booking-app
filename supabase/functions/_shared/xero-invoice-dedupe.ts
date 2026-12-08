@@ -1,6 +1,6 @@
 export function invoiceIdentity(value: string) {
   let compact = value.replace(/\s+\([0-9]+\)$/u, '').toUpperCase().replace(/[^A-Z0-9]+/gu, '');
-  for (const prefix of ['XEROINVOICE', 'INVOICE', 'XERO']) {
+  for (const prefix of ['PARTSONLYINVOICE', 'XEROINVOICE', 'INVOICE', 'XERO']) {
     if (compact.startsWith(prefix)) {
       compact = compact.slice(prefix.length);
       break;

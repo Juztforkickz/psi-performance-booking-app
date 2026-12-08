@@ -4,7 +4,7 @@ import { openXeroTokens, sealXeroTokens } from '../_shared/xero-token-crypto.ts'
 import { xeroInvoiceReader } from '../_shared/xero-invoice-fetch.ts';
 import { xeroInvoiceOdometerKm, xeroWorkshopOdometer } from '../_shared/xero-invoice-odometer.ts';
 import { xeroInvoiceDate } from '../_shared/xero-invoice-date.ts';
-import { selectExistingInvoiceByIdentity } from '../_shared/xero-invoice-dedupe.ts';
+import { invoiceIdentity, selectExistingInvoiceByIdentity } from '../_shared/xero-invoice-dedupe.ts';
 import { matchXeroInvoice, type VerifiedContactLink, type XeroInvoice } from '../_shared/xero-invoice-match.ts';
 import { xeroDescriptionRegistration, xeroInvoiceMatchesVehicle } from '../_shared/xero-invoice-registration.ts';
 import { parseXeroTokenSet, requestXeroTokenRefresh } from '../_shared/xero-token-refresh.ts';
@@ -193,6 +193,7 @@ async function findPublishedWorkshopInvoice(
   confirmedJobId?: string | null,
   customerId?: string,
   vehicleId?: string,
+  partsOnly = false,
 ) {
   const normalizedReference = ` ${reference.toUpperCase().replace(/[^A-Z0-9]+/gu, ' ').trim()} `;
   const titles = [`Invoice ${invoiceNumber}`, `Xero invoice ${invoiceNumber}`];
@@ -203,8 +204,11 @@ async function findPublishedWorkshopInvoice(
     .not('published_at', 'is', null);
   if (uuid(customerId) && uuid(vehicleId)) {
     query = query.eq('customer_id', customerId).eq('vehicle_id', vehicleId).is('invoice_canonical_id', null);
-    query = uuid(confirmedJobId) ? query.not('job_id', 'is', null) : query.is('job_id', null);
-    query = query.order('created_at', { ascending: true }).limit(500);
+    // A parts sale may already have a protected PC invoice on a real visit.
+    // Reuse that publication without moving it or asserting another visit.
+    if (partsOnly) query = query.in('source', ['staff', 'xero']).eq('currency', 'AUD');
+    else query = uuid(confirmedJobId) ? query.not('job_id', 'is', null) : query.is('job_id', null);
+    query = query.order('created_at', { ascending: true }).limit(partsOnly ? 501 : 500);
   } else if (uuid(confirmedJobId)) {
     query = query.eq('job_id', confirmedJobId).order('created_at', { ascending: true }).limit(200);
   } else {
@@ -213,6 +217,21 @@ async function findPublishedWorkshopInvoice(
   const { data: records, error: recordError } = await query;
   if (recordError) throw new Error('workshop_invoice_duplicate_lookup_failed');
   if (!records?.length) return null;
+  if (partsOnly) {
+    if (records.length > 500) throw new Error('xero_published_invoice_lookup_limit_requires_review');
+    const expected = invoiceIdentity(invoiceNumber);
+    if (!expected) return null;
+    const matches = records.filter(record => invoiceIdentity(record.title) === expected);
+    if (matches.length > 1) throw new Error('xero_published_invoice_ambiguous_requires_review');
+    const record = matches[0];
+    if (!record) return null;
+    const { data: asset, error: assetError } = await admin.from('vault_assets').select('id')
+      .eq('record_id', record.id).eq('customer_id', customerId).eq('vehicle_id', vehicleId)
+      .eq('mime_type', 'application/pdf').eq('ready', true).limit(1).maybeSingle();
+    if (assetError) throw new Error('workshop_invoice_asset_lookup_failed');
+    if (!asset) throw new Error('xero_published_invoice_pdf_requires_review');
+    return record;
+  }
   if ((uuid(customerId) && uuid(vehicleId)) || uuid(confirmedJobId)) {
     return selectExistingInvoiceByIdentity(records, invoiceNumber, record => record.title);
   }
@@ -534,7 +553,7 @@ async function importInvoice(admin: SupabaseClient, queued: QueueRow) {
   }
 
   const [publishedMatchedInvoice, existingVehicleInvoice] = await Promise.all([
-    matched.jobId ? findPublishedWorkshopInvoice(
+    matched.jobId || matched.partsOnly ? findPublishedWorkshopInvoice(
       admin,
       reference,
       invoiceNumber,
@@ -542,6 +561,7 @@ async function importInvoice(admin: SupabaseClient, queued: QueueRow) {
       matched.jobId,
       matched.customerId,
       matched.vehicleId,
+      matched.partsOnly,
     ) : null,
     findExistingVehicleInvoice(admin, matched.customerId, matched.vehicleId, invoiceNumber),
   ]);
@@ -550,13 +570,15 @@ async function importInvoice(admin: SupabaseClient, queued: QueueRow) {
       || (queued.record_id && queued.record_id !== publishedMatchedInvoice.id)) throw new Error('xero_saved_record_target_mismatch');
     const retainedMatch = { ...matched, jobId: publishedMatchedInvoice.job_id };
     await fillMissingInvoiceOdometer(admin, retainedMatch, invoice, publishedMatchedInvoice.id);
-    if (retainedMatch.jobId) await syncServiceCompletionCandidate(admin, { ...retainedMatch, jobId: retainedMatch.jobId }, invoice, publishedMatchedInvoice.id);
+    if (!retainedMatch.partsOnly && retainedMatch.jobId) await syncServiceCompletionCandidate(admin, { ...retainedMatch, jobId: retainedMatch.jobId }, invoice, publishedMatchedInvoice.id);
     await setQueue(admin, queued, {
       status: 'imported',
       job_id: publishedMatchedInvoice.job_id,
       record_id: publishedMatchedInvoice.id,
       identifiers: enriched,
-      reason: 'Already published for this verified PSI workshop job; the Xero copy was not duplicated.',
+      reason: matched.partsOnly
+        ? 'Invoice already published for this verified customer vehicle. Its existing file and workshop history were retained without creating another visit or invoice.'
+        : 'Already published for this verified PSI workshop job; the Xero copy was not duplicated.',
       completed_at: new Date().toISOString(),
       last_error_code: null,
     });
@@ -722,13 +744,14 @@ Deno.serve(async request => {
       if (code === 'xero_queue_update_failed') { results.push({ id: claimed.id, status: 'superseded' }); continue; }
       const delay = Math.min(60, 2 ** Math.min(5, Number(claimed.attempt_count))) * 60_000;
       const previous = claimed.xero_sync_previous_status;
-      const savedMismatch = code === 'xero_saved_record_target_mismatch' || code === 'xero_saved_invoice_requires_review';
+      const savedMismatch = code === 'xero_saved_record_target_mismatch' || code === 'xero_saved_invoice_requires_review'
+        || /^xero_published_invoice_[a-z_]+_requires_review$/u.test(code);
       await setQueue(admin, claimed, { status: savedMismatch ? 'needs_review' : ['imported','waiting_for_customer'].includes(previous ?? '') ? previous : 'failed',
         reason: savedMismatch ? code : claimed.reason ?? 'Secure Xero import will retry.', last_error_code: code, available_at: new Date(Date.now() + delay).toISOString() });
       results.push({ id: claimed.id, status: 'failed', errorCode: code });
     }
   }
-  if (results.some(result => result.status !== 'failed')) {
+  if (body.queueId === undefined && results.some(result => result.status !== 'failed')) {
     // Drain deliveries received during a lease, without retrying delayed failures.
     EdgeRuntime.waitUntil(fetch(`${supabaseUrl}/functions/v1/process-xero-imports`, {
       method: 'POST', headers: { Authorization: `Bearer ${serviceRoleKey}`, 'Content-Type': 'application/json' },
