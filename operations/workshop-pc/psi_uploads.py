@@ -1021,6 +1021,10 @@ def _flatten_vehicle_workspace(root, workspace, incoming, connection, allow_repa
     candidates, _ = local_folder_scan(root)
     sources, all_jobs = [], {}
     for source in candidates:
+        # Registered vehicle photo folders have no visit manifest to flatten.
+        # A later real job can reuse the workspace without inventing a visit.
+        if not (source / 'psi-job.json').is_file():
+            continue
         old = manifest_for(source)
         if source != workspace and _workspace_identity(old) != _workspace_identity(incoming) and old['job_id'] != incoming['job_id']:
             continue

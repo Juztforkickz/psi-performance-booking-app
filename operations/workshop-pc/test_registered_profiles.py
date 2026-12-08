@@ -68,7 +68,7 @@ class RegisteredProfileTests(unittest.TestCase):
         self.assertEqual(set(p.name for p in vehicle.iterdir() if p.is_dir()), set(u.CATEGORIES))
         self.assertFalse((vehicle / 'psi-job.json').exists())
         self.assertFalse((vehicle / 'Jobs').exists())
-        self.assertEqual(u.local_folder_scan(self.root), ([], []))
+        self.assertEqual(u.local_folder_scan(self.root), ([vehicle], []))
         before = u.workspace_inventory(self.root)
         u.sync_job_folders(self.root, self.connection)
         self.assertEqual(u.workspace_inventory(self.root), before)
@@ -105,7 +105,8 @@ class RegisteredProfileTests(unittest.TestCase):
         before = u.workspace_inventory(self.root)
         self.assertEqual(self.sync(vehicles=[self.vehicle, other]), (prepared, []))
         self.assertEqual(u.workspace_inventory(self.root), before)
-        self.assertEqual(u.local_folder_scan(self.root), ([], []))
+        self.assertEqual(set(u.local_folder_scan(self.root)[0]), set(prepared[1:]))
+        self.assertEqual(u.local_folder_scan(self.root)[1], [])
 
     def test_completed_profile_sync_reuses_existing_metadata_requests_without_cloud_writes(self):
         u.sync_job_folders(self.root, self.connection)
@@ -129,7 +130,8 @@ class RegisteredProfileTests(unittest.TestCase):
         self.assertEqual(len(prepared), 2)
         self.assertEqual(prepared[1].parent, first[0])
         self.assertIn('TEST456', prepared[1].name)
-        self.assertEqual(u.local_folder_scan(self.root), ([], []))
+        self.assertEqual(set(u.local_folder_scan(self.root)[0]), {first[1], prepared[1]})
+        self.assertEqual(u.local_folder_scan(self.root)[1], [])
 
     def test_invite_incomplete_inactive_and_archived_vehicle_are_not_prepared(self):
         for changes in ({'first_name': None}, {'last_name': None}, {'mobile': None}, {'account_state': 'deleted'}):
@@ -139,7 +141,7 @@ class RegisteredProfileTests(unittest.TestCase):
         self.assertEqual(errors, [])
         self.assertEqual(len(prepared), 1)
 
-    def test_files_wait_locally_then_real_booking_reuses_folder_and_preserves_bytes(self):
+    def test_photo_folder_is_scanned_before_booking_and_real_booking_preserves_bytes(self):
         prepared, errors = self.sync()
         self.assertEqual(errors, [])
         workspace = prepared[1]
@@ -147,7 +149,7 @@ class RegisteredProfileTests(unittest.TestCase):
         u.Image.new('RGB', (16, 16), (50, 100, 150)).save(photo)
         original = photo.read_bytes()
         os.utime(photo, (time.time() - 10, time.time() - 10))
-        self.assertEqual(u.local_folder_scan(self.root), ([], []))
+        self.assertEqual(u.local_folder_scan(self.root), ([workspace], []))
         self.jobs = [{
             'id': '00000000-0000-4000-8000-000000000030',
             'customer_id': self.customer['user_id'], 'vehicle_id': self.vehicle['id'],
@@ -171,7 +173,8 @@ class RegisteredProfileTests(unittest.TestCase):
         self.assertEqual(errors, [])
         self.assertNotEqual(prepared[0], prepared[2])
         self.assertNotEqual(prepared[1], prepared[3])
-        self.assertEqual(u.local_folder_scan(self.root), ([], []))
+        self.assertEqual(set(u.local_folder_scan(self.root)[0]), {prepared[1], prepared[3]})
+        self.assertEqual(u.local_folder_scan(self.root)[1], [])
 
     def test_vehicle_not_owned_by_registered_customer_is_never_attached(self):
         prepared, errors = self.sync(vehicles=[{**self.vehicle, 'customer_id': '00000000-0000-4000-8000-000000000099'}])
