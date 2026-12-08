@@ -67,7 +67,7 @@ function host({waiting=false,legacy=false,unlinked=false,wrongRecord=false,wrong
   }).outputText;
   vm.runInNewContext(code+`
     refreshedAccess=async()=>({accessToken:'fixture',ownerId:'fixture'});
-    findPublishedWorkshopInvoice=async()=>fixturePublished;
+    findPublishedWorkshopInvoice=async(...args)=>args[7] ? null : fixturePublished;
     findExistingVehicleInvoice=async()=>fixtureExisting;
     syncServiceCompletionCandidate=async(...args)=>{completions.push(args.slice(1));};
     alertOwnerForReview=async()=>{};
