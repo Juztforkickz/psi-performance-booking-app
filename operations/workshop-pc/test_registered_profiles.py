@@ -25,6 +25,8 @@ class RegisteredProfileTests(unittest.TestCase):
             'year': 2016, 'make': 'Holden', 'model': 'VF2 SSV', 'archived_at': None,
         }
         self.jobs = []
+        self.workshop_contacts = []
+        self.workshop_vehicles = []
         self.calls = []
         outer = self
 
@@ -42,8 +44,10 @@ class RegisteredProfileTests(unittest.TestCase):
                     return [outer.vehicle]
                 if path.startswith('/rest/v1/workshop_jobs?'):
                     return outer.jobs
-                if path.startswith(('/rest/v1/workshop_contacts?', '/rest/v1/workshop_vehicles?')):
-                    return []
+                if path.startswith('/rest/v1/workshop_contacts?'):
+                    return outer.workshop_contacts
+                if path.startswith('/rest/v1/workshop_vehicles?'):
+                    return outer.workshop_vehicles
                 raise AssertionError(path)
 
         self.connection = Staff()
@@ -82,6 +86,31 @@ class RegisteredProfileTests(unittest.TestCase):
         self.assertEqual(errors, [])
         self.assertEqual(second[0], first[0])
         self.assertEqual(len([p for p in self.root.iterdir() if p.is_dir()]), 1)
+
+    def test_recently_added_historical_xero_job_creates_one_private_workshop_folder(self):
+        self.customer['account_state'] = 'invited'
+        contact_id = '00000000-0000-4000-8000-000000000030'
+        vehicle_id = '00000000-0000-4000-8000-000000000040'
+        self.workshop_contacts = [{'id': contact_id, 'display_name': 'Example Workshop', 'status': 'active'}]
+        self.workshop_vehicles = [{**self.vehicle, 'id': vehicle_id, 'workshop_contact_id': contact_id, 'status': 'active'}]
+        self.jobs = [{'id': '00000000-0000-4000-8000-000000000050', 'customer_id': None, 'vehicle_id': None,
+                      'workshop_contact_id': contact_id, 'workshop_vehicle_id': vehicle_id,
+                      'reference': 'XERO INV EXAMPLE - TEST123', 'title': 'Xero invoice INV-EXAMPLE', 'job_date': '2024-03-16'}]
+        folders, errors = u.sync_job_folders(self.root, self.connection)
+        self.assertEqual(errors, [])
+        self.assertEqual(len(folders), 1)
+        self.assertTrue(any('workshop_vehicle_id.not.is.null,created_at.gte.' in path for path, _ in self.calls))
+        folder = folders[0]
+        manifest = json.loads((folder / 'psi-job.json').read_text(encoding='utf-8'))
+        self.assertEqual(manifest['owner_type'], 'workshop')
+        self.assertEqual(manifest['workshop_vehicle_id'], vehicle_id)
+        self.assertEqual(manifest['job_date'], '2024-03-16')
+        self.assertEqual(set(child.name for child in folder.iterdir() if child.is_dir()), set(u.CATEGORIES))
+        original = folder / 'Workshop photos' / 'original.jpg'
+        original.write_bytes(b'private original')
+        repeated, errors = u.sync_job_folders(self.root, self.connection)
+        self.assertEqual((repeated, errors), ([folder], []))
+        self.assertEqual(original.read_bytes(), b'private original')
 
     def test_second_vehicle_added_later_keeps_one_customer_and_two_separate_vehicle_folders(self):
         first, errors = self.sync()

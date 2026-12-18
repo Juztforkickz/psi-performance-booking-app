@@ -507,6 +507,11 @@ enabled = true
 verify_jwt = true
 entrypoint = "./functions/process-xero-imports/index.ts"
 
+[functions.xero-workshop-directory]
+enabled = true
+verify_jwt = true
+entrypoint = "./functions/xero-workshop-directory/index.ts"
+
 [functions.start-xero-connection]
 enabled = true
 verify_jwt = true

@@ -1277,7 +1277,8 @@ def sync_job_folders(root, connection, days_back=30):
     """Create local folders for recent/future confirmed and manual workshop jobs."""
     earliest = (date.today() - timedelta(days=days_back)).isoformat()
     path = ('/rest/v1/workshop_jobs?select=id,customer_id,vehicle_id,workshop_contact_id,workshop_vehicle_id,reference,title,job_date'
-            '&or=(job_date.gte.' + earliest + ',reference.like.PSI-PHOTOS-*)&order=job_date.asc&limit=500')
+            '&or=(job_date.gte.' + earliest + ',reference.like.PSI-PHOTOS-*,and(workshop_vehicle_id.not.is.null,created_at.gte.'
+            + earliest + 'T00:00:00Z))&order=job_date.asc&limit=500')
     vehicles = connection.call(
         '/rest/v1/customer_vehicles?select=id,customer_id,registration,year,make,model,archived_at&archived_at=is.null&limit=2000'
     )
