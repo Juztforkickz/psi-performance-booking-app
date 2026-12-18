@@ -563,19 +563,21 @@ test('action choices have no subtitles and a verified Xero contact enters the re
   component.select('Choose action', 'waiting');
   component.press('Find in Xero');
   const id = '5149d499-fdc8-4d96-b7d8-81651b688f84';
-  component.find('XeroDirectory').props.onContact({ id, name: 'Sample Xero Customer', email: 'xero@example.invalid', mobile: '' });
+  component.find('XeroDirectory').props.onContact({ id, name: 'Sample Xero Customer', email: 'xero@example.invalid',
+    mobile: '0400123456', vehicle: { registration: 'DEMO123', year: '2020', make: 'Holden', model: 'Commodore' } });
   component.render();
   assert.equal(calls.length, 0);
-  component.input('Year', '2020');
-  component.input('Make', 'Holden');
-  component.input('Model', 'Commodore');
   component.press('I checked these details');
   component.press('Save customer and move invoice to waiting');
   await new Promise(resolve => setTimeout(resolve, 0));
   assert.equal(calls[0][0], 'save_xero_waiting_workspace');
   assert.equal(calls[0][1].p_xero_contact_id, id);
   assert.equal(calls[0][1].p_details.email, 'xero@example.invalid');
+  assert.equal(calls[0][1].p_details.mobile, '0400123456');
   assert.equal(calls[0][1].p_details.registration, 'DEMO123');
+  assert.equal(calls[0][1].p_details.year, 2020);
+  assert.equal(calls[0][1].p_details.make, 'Holden');
+  assert.equal(calls[0][1].p_details.model, 'Commodore');
   assert.equal(calls[0][1].p_create_workspace, true);
 });
 
