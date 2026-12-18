@@ -1,12 +1,12 @@
 {
   "schema": 1,
-  "version": "1.2.24",
-  "publishedAt": "2026-12-08T00:05:15.859975+00:00",
-  "baseUrl": "https://raw.githubusercontent.com/Juztforkickz/psi-performance-booking-app/2b1c7868c62ffdbdcb029131f4847322f9815cdd/operations/workshop-pc/",
+  "version": "1.2.25",
+  "publishedAt": "2026-12-18T21:25:53.287Z",
+  "baseUrl": "https://raw.githubusercontent.com/Juztforkickz/psi-performance-booking-app/7283cba465ba6bc4067cdcac0a318356b7639980/operations/workshop-pc/",
   "files": [
     {
       "name": "psi_uploads.py",
-      "sha256": "c46086042361e31cab6cd9c16e0dcc36d9699add1074df5904ebda661b66a79e"
+      "sha256": "0ec1bfbadc3490b4a3f5724f49c78252f27d4701ab081f6a650cfd8b59a251db"
     },
     {
       "name": "requirements.txt",
