@@ -7,6 +7,8 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { Field, FormInput, PrimaryButton } from '@/components/ui';
 import { StaffRecordWorkflow } from '@/components/staff-record-workflow';
+import { StaffQuickRecords, StaffTodayJobs, StaffVehicleFinder, type QuickView } from '@/components/staff-quick-records';
+import { StaffQuickUpload } from '@/components/staff-quick-upload';
 import { StaffVehicleHistory } from '@/components/staff-vehicle-history';
 import { StaffPerformanceAccess, StaffVaultReview } from '@/components/staff-vault-publisher';
 import { StaffXeroConnection } from '@/components/staff-xero-connection';
@@ -35,6 +37,7 @@ import { isWorkshopNotification, notificationDestination, staffNotificationDesti
 import { STAFF_PORTAL_PREVIEW_NOTIFICATIONS } from '@/lib/staff-portal-preview';
 import { StaffEventsPreview } from '@/components/staff-events-preview';
 import { resolveStaffSection, STAFF_SECTIONS, staffTabForSection, type StaffSection } from '@/lib/staff-navigation';
+import type { QuickVehicle } from '@/lib/staff-quick-upload';
 import { useStaffNavigation } from '@/lib/staff-navigation-context';
 import { useStaffExitGuard } from '@/hooks/use-staff-exit-guard';
 import { useStaffDiscardConfirmation } from '@/hooks/use-staff-discard-confirmation';
@@ -364,7 +367,7 @@ export function StaffWorkspace({
     };
   }, [liveNotifications, previewMode, previewReadIds]);
   const portalProfilePhotoUri = useCustomerProfilePhotoUri();
-  const params = useLocalSearchParams<{ section?: string; bookingId?: string; customerId?: string; historyImportId?: string; importId?: string; importView?: string; vehicleId?: string; tool?: string; view?: string }>();
+  const params = useLocalSearchParams<{ section?: string; bookingId?: string; customerId?: string; historyImportId?: string; importId?: string; importView?: string; vehicleId?: string; tool?: string; view?: string; jobId?: string; draftId?: string; recordView?: QuickView }>();
   const section = resolveStaffSection(params.section);
   const { registerNavigationHandler } = useStaffNavigation();
   const { confirmDiscard, discardDialog } = useStaffDiscardConfirmation();
@@ -530,10 +533,21 @@ export function StaffWorkspace({
         setBookingSearch(''); setBookingPage(0);
       }
       const nextBookingView = bookingViewFromParam(extra.view ?? '');
-      router.setParams({ section: next, bookingId: '', customerId: '', historyImportId: '', importId: '', importView: '', vehicleId: '', tool: '', ...extra, view: next === 'bookings' ? resetBookingView ? nextBookingView : bookingFilter : '' });
+      router.setParams({ section: next, bookingId: '', customerId: '', historyImportId: '', importId: '', importView: '', vehicleId: '', tool: '', jobId: '', draftId: '', recordView: '', ...extra, view: next === 'bookings' ? resetBookingView ? nextBookingView : bookingFilter : '' });
       afterNavigate?.();
     });
   }, [bookingFilter, confirmLeaving, params.bookingId, router, section]);
+  const openQuickUpload = (target: QuickVehicle, visit?: { jobId?: string; bookingId?: string }) => navigate('records', {
+    ...target, tool: 'quick', jobId: visit?.jobId || '', bookingId: visit?.bookingId || '',
+  });
+  const openQuickLibrary = (target: QuickVehicle, visit?: { jobId?: string }) => navigate('records', { ...target, jobId: visit?.jobId || '' });
+  const recordTool = paramValue(params.tool);
+  const recordViewValue = paramValue(params.recordView);
+  const recordView = recordViewValue === 'drafts' || recordViewValue === 'attention' ? recordViewValue : 'recent';
+  const recordCustomer = snapshot.customers.find(item => item.user_id === paramValue(params.customerId));
+  const recordVehicle = snapshot.vehicles.find(item => item.id === paramValue(params.vehicleId) && item.customer_id === recordCustomer?.user_id);
+  const recordVehicleTarget = useMemo(() => recordVehicle && recordCustomer ? { customerId: recordCustomer.user_id, vehicleId: recordVehicle.id } : undefined, [recordCustomer, recordVehicle]);
+  const recordRouteKey = [recordTool, recordView, params.customerId, params.vehicleId, params.bookingId, params.jobId, params.draftId].join(':');
   const pressPortalProfile = useProfileDoubleTap(() => navigate('settings'), () => confirmLeaving(() => router.replace('/')), role === 'owner' && !previewMode);
   const openVerifiedCustomerInvitation = useCallback((email: string, workshopContactId = '') => {
     navigate('invitations', {}, () => {
@@ -565,14 +579,18 @@ export function StaffWorkspace({
   }, [confirmLeaving, navigate, notifications, previewMode, router]);
   const goBack = useCallback(() => {
     if (section === 'records' && recordBackRef.current) { recordBackRef.current(); return; }
+    if (section === 'records' && recordTool && recordVehicleTarget) {
+      navigate('records', recordVehicleTarget);
+      return;
+    }
     if (hasSelectedBooking) navigate('bookings', { view: bookingFilter });
     else if (section === 'customers' && params.customerId) navigate('customers');
     else if (section === 'connections' && connectionTool) navigate('connections');
     else if (staffTabForSection(section) !== section) navigate(staffTabForSection(section));
     else navigate('dashboard');
-  }, [bookingFilter, connectionTool, hasSelectedBooking, navigate, params.customerId, section]);
+  }, [bookingFilter, connectionTool, hasSelectedBooking, navigate, params.customerId, recordTool, recordVehicleTarget, section]);
   useFocusEffect(useCallback(() => registerNavigationHandler(navigate), [navigate, registerNavigationHandler]));
-  const scrollKey = [section, paramValue(params.bookingId), paramValue(params.customerId), paramValue(params.importId), paramValue(params.tool), bookingFilter, bookingPage, customerPage, auditPage, deletionPage, alertPage].join(':');
+  const scrollKey = [section, paramValue(params.bookingId), paramValue(params.customerId), paramValue(params.importId), paramValue(params.tool), recordRouteKey, bookingFilter, bookingPage, customerPage, auditPage, deletionPage, alertPage].join(':');
   useEffect(() => { scrollRef.current?.scrollTo({ y: scrollPositions.current.get(scrollKey) ?? 0, animated: false }); }, [scrollKey]);
   useFocusEffect(useCallback(() => {
     if (Platform.OS !== 'android') return;
@@ -668,12 +686,14 @@ export function StaffWorkspace({
       <ScrollView ref={scrollRef} onScroll={event => scrollPositions.current.set(scrollKey, event.nativeEvent.contentOffset.y)} scrollEventThrottle={100} automaticallyAdjustKeyboardInsets={Platform.OS === 'ios'} keyboardDismissMode={Platform.OS === 'ios' ? 'interactive' : 'on-drag'} contentContainerStyle={[styles.workspaceContent, { paddingHorizontal: horizontalPadding, paddingBottom: spacing.xl * 4 }]} keyboardShouldPersistTaps="handled">
         <View style={styles.pageHeading}>
           {section !== 'dashboard' ? <Pressable accessibilityRole="button" accessibilityLabel="Back in workshop portal" onPress={goBack} style={styles.pageBack}><Ionicons name="chevron-back" color={colors.accent} size={22} /></Pressable> : null}
-          <Text accessibilityRole="header" style={styles.pageTitle}>{selectedBooking ? 'Booking details' : selectedLookupCustomer ? 'Customer details' : connectionTool ? { xero: 'Xero invoices', calendar: 'Email & Calendar', payments: 'Payments', uploads: 'PC uploads' }[connectionTool] : STAFF_SECTIONS[section].title}</Text>
+          <Text accessibilityRole="header" style={styles.pageTitle}>{selectedBooking ? 'Booking details' : selectedLookupCustomer ? 'Customer details' : connectionTool ? { xero: 'Xero invoices', calendar: 'Email & Calendar', payments: 'Payments', uploads: 'PC uploads' }[connectionTool] : section === 'dashboard' ? 'Find a vehicle' : section === 'records' && recordTool === 'quick' ? 'Add to vehicle' : STAFF_SECTIONS[section].title}</Text>
           <Pressable accessibilityRole="button" accessibilityLabel="Refresh this workspace" disabled={actionBusy} onPress={() => confirmLeaving(() => { onRefresh(); void notifications.refresh().catch(() => setActionNotice('Alerts could not be refreshed. Please try again.')); })} style={styles.headerButton}><Ionicons name="refresh-outline" color={colors.accent} size={21} /></Pressable>
         </View>
         {actionNotice ? <Text accessibilityRole="alert" style={styles.cardMeta}>{actionNotice}</Text> : null}
 
         {section === 'dashboard' ? <>
+          <StaffVehicleFinder snapshot={snapshot} previewMode={previewMode} onOpen={openQuickUpload} />
+          <StaffTodayJobs snapshot={snapshot} previewMode={previewMode} onOpen={openQuickUpload} onDrafts={() => navigate('records', { recordView: 'drafts' })} />
           <PortalAlertSummary customerCount={notifications.customerUnreadCount} onPress={() => navigate('alerts')} statusLabel={previewMode ? 'Sample workshop and account updates' : Platform.OS === 'web' ? 'Workshop and account updates' : notifications.pushStatus === 'ready' ? 'Device registered' : 'Set up alerts on this phone'} staffCount={notifications.staffUnreadCount} />
           <Text style={styles.groupLabel}>Booking requests</Text>
           <Text style={styles.cardCopy}>These three stages contain customer booking requests only.</Text>
@@ -690,7 +710,7 @@ export function StaffWorkspace({
             <DashboardMetric label="Imported" value={invoiceQueues.imported.length} onPress={() => navigate('imports', { importView: 'imported' })} />
           </View>
           {snapshot.historyImports.some(item => ['paid', 'in_progress', 'needs_information'].includes(item.status)) ? <WorkspaceLink title="History import requests" detail={`${snapshot.historyImports.filter(item => ['paid', 'in_progress', 'needs_information'].includes(item.status)).length} paid request${snapshot.historyImports.filter(item => ['paid', 'in_progress', 'needs_information'].includes(item.status)).length === 1 ? '' : 's'} to review`} icon="archive-outline" onPress={() => navigate('history_imports')} /> : null}
-          <PrimaryButton label="Add vehicle record" onPress={() => navigate('records')} />
+          <PrimaryButton label="All record tools" onPress={() => navigate('records', { tool: 'classic' })} />
           <WorkspaceLink title="Find customer or vehicle" detail="Search name, email or registration" icon="search-outline" onPress={() => navigate('customers')} />
           {activeWorkshopContacts.length ? <WorkspaceLink title="Workshop-only customers" detail={`${activeWorkshopContacts.length} phone or walk-in customer${activeWorkshopContacts.length === 1 ? '' : 's'} awaiting an account match`} icon="git-merge-outline" onPress={() => navigate('workshop_customers')} /> : null}
           {waitingIntegrationJobs.length || (role === 'owner' && pendingDeletions.length) ? <>
@@ -740,6 +760,8 @@ export function StaffWorkspace({
               <Text style={styles.cardPrimary}>{customerName(customer)}</Text>
               <Text style={styles.cardCopy}>{vehicle ? `${vehicle.year} ${vehicle.make} ${vehicle.model} · ${vehicle.registration}` : 'Vehicle record unavailable'}</Text>
               <Text style={styles.cardMeta}>{booking.approved_date ? `Workshop date ${formatDate(booking.approved_date)}` : booking.preferred_date ? `Requested ${formatDate(booking.preferred_date)}` : 'Flexible date'}</Text>
+              {!selectedBookingArchived && customer && vehicle && !vehicle.archived_at && vehicle.customer_id === booking.customer_id && ['confirmed', 'completed'].includes(booking.state) ?
+                <PrimaryButton label="Add photos, PDF or note" onPress={() => openQuickUpload({ customerId: booking.customer_id, vehicleId: booking.vehicle_id }, { bookingId: booking.id })} /> : null}
               {selectedBookingArchived ? <Text style={styles.cardMeta}>30-day portal archive since {formatAustralianDateTime(bookingArchiveStartedAt(booking, holdingByBooking.get(booking.id))!)}. This portal view is read-only and closes after 30 days; customer, payment and workshop records are retained.</Text> : null}
               {bookingPanel === 'enquiry' || selectedBookingArchived ? <>
               <View style={styles.contactPanel}>
@@ -780,7 +802,7 @@ export function StaffWorkspace({
           );
         })}
 
-          <WorkspaceLink title="Add a vehicle record" icon="add-circle-outline" onPress={() => navigate('records', { customerId: selectedBooking.customer_id, vehicleId: selectedBooking.vehicle_id })} />
+          <WorkspaceLink title="All record tools" icon="add-circle-outline" onPress={() => navigate('records', { tool: 'classic', customerId: selectedBooking.customer_id, vehicleId: selectedBooking.vehicle_id })} />
         </> : <>
           <View accessibilityRole="tablist" accessibilityLabel="Booking stage" style={styles.filterRow}>{STAFF_BOOKING_VIEWS.map(filter => <Pressable key={filter} accessibilityRole="tab" accessibilityState={{ selected: bookingFilter === filter }} onPress={() => { router.setParams({ view: filter }); setBookingPage(0); }} style={[styles.filterButton, styles.bookingQueueTab, bookingFilter === filter && styles.filterSelected]}><Text style={styles.filterText}>{filter === 'needs' ? 'Needs action' : filter === 'actioned' ? 'Actioned' : filter === 'booked' ? 'Booked' : '30-day archive'} ({bookingQueues[filter].length})</Text></Pressable>)}</View>
           {bookingFilter === 'archive' ? <Text style={styles.cardCopy}>Finished bookings leave this portal view after 30 days. Customer, payment and workshop records are retained. Older test bookings already placed in the holding folder remain separate.</Text> : null}
@@ -817,7 +839,8 @@ export function StaffWorkspace({
                       <View style={styles.flex}>
                         <Text style={styles.vehicleTitle}>{vehicle.year} {vehicle.make} {vehicle.model}</Text>
                         <Text style={styles.cardMeta}>{vehicle.registration}{vehicle.is_primary ? ' · Primary vehicle' : ''}</Text>
-                        <Pressable accessibilityRole="button" onPress={() => navigate('records', { customerId: selectedLookupCustomer.user_id, vehicleId: vehicle.id })} style={styles.inlineAction}><Text style={styles.inlineActionText}>Vehicle records & customer notes →</Text></Pressable>
+                        <Pressable accessibilityRole="button" onPress={() => openQuickUpload({ customerId: selectedLookupCustomer.user_id, vehicleId: vehicle.id })} style={styles.inlineAction}><Text style={styles.inlineActionText}>Add to vehicle →</Text></Pressable>
+                        <Pressable accessibilityRole="button" onPress={() => openQuickLibrary({ customerId: selectedLookupCustomer.user_id, vehicleId: vehicle.id })} style={styles.inlineAction}><Text style={styles.inlineActionText}>Vehicle records & customer notes →</Text></Pressable>
                       </View>
                     </View>
                   ))}
@@ -864,8 +887,23 @@ export function StaffWorkspace({
         </> : null}
 
         {section === 'records' ? <>
-          <StaffRecordWorkflow previewMode={previewMode} snapshot={snapshot} customerId={paramValue(params.customerId)} vehicleId={paramValue(params.vehicleId)} onBackHandlerChange={registerRecordBack} onDirtyChange={setRecordDirty} onBusyChange={setRecordBusy} />
-          {!recordHasSteps ? <WorkspaceLink title="Imports & drafts" icon="file-tray-outline" onPress={() => navigate('imports')} /> : null}
+          {recordTool === 'quick' ? recordCustomer && recordVehicle ? <StaffQuickUpload key={recordRouteKey}
+            customer={recordCustomer} vehicle={recordVehicle} bookingId={paramValue(params.bookingId) || undefined}
+            jobId={paramValue(params.jobId) || undefined} draftId={paramValue(params.draftId) || undefined}
+            previewMode={previewMode} onDirtyChange={setRecordDirty} onBusyChange={setRecordBusy}
+            onViewRecords={(id, view) => navigate('records', { ...recordVehicleTarget, jobId: id ?? '', recordView: view })} />
+            : <EmptyState>Choose an active customer vehicle before adding files.</EmptyState>
+            : recordTool === 'classic' ? <StaffRecordWorkflow key={recordRouteKey} previewMode={previewMode} snapshot={snapshot}
+              customerId={paramValue(params.customerId)} vehicleId={paramValue(params.vehicleId)} onBackHandlerChange={registerRecordBack} onDirtyChange={setRecordDirty} onBusyChange={setRecordBusy} />
+              : recordTool === 'history' && recordVehicle ? <StaffVehicleHistory key={recordVehicle.id} vehicleId={recordVehicle.id} previewMode={previewMode} />
+                : <StaffQuickRecords key={recordRouteKey} snapshot={snapshot} target={recordVehicleTarget} initialView={recordView}
+                  initialJobId={paramValue(params.jobId)} previewMode={previewMode}
+                  onVehicle={openQuickLibrary} onUpload={openQuickUpload} onFullHistory={target => navigate('records', { ...target, tool: 'history' })}
+                  onDraft={draft => navigate('records', { tool: 'quick', jobId: draft.job.id, draftId: draft.id, customerId: draft.job.customer_id, vehicleId: draft.job.vehicle_id })} />}
+          {recordTool !== 'quick' && !recordHasSteps ? <>
+            {recordTool !== 'classic' ? <WorkspaceLink title="All record tools" detail="Service, recommended work, dyno, invoices and files" icon="construct-outline" onPress={() => navigate('records', { ...recordVehicleTarget, tool: 'classic' })} /> : null}
+            <WorkspaceLink title="Imports & drafts" icon="file-tray-outline" onPress={() => navigate('imports')} />
+          </> : null}
         </> : null}
         {section === 'imports' ? <StaffVaultReview focusImportId={paramValue(params.importId)} initialTab={paramValue(params.importView)} onApproveAndInvite={openVerifiedCustomerInvitation} onRefresh={onRefresh} onDirtyChange={setImportDirty} onBusyChange={setImportBusy} owner={role === 'owner'} previewMode={previewMode} snapshot={snapshot} /> : null}
         {section === 'workshop_customers' ? <StaffWorkshopCustomers contacts={snapshot.workshopContacts} customerVehicles={snapshot.vehicles} customers={snapshot.customers} onInvite={openVerifiedCustomerInvitation} onRefresh={onRefresh} owner={role === 'owner'} workshopVehicles={snapshot.workshopVehicles} /> : null}
@@ -1087,7 +1125,7 @@ export function StaffWorkspace({
           <Text style={styles.cardTitle}>Workshop PC uploads</Text>
           <Text style={styles.cardCopy}>Prepare a separate folder for each PSI job. Photos and dyno PDFs must be linked to a verified customer, vehicle and job.</Text>
           <Text style={styles.cardCopy}>The PC importer is being prepared for installation. Daily unattended uploads have not been activated.</Text>
-          <WorkspaceLink title="Add files manually" icon="cloud-upload-outline" onPress={() => navigate('records')} />
+          <WorkspaceLink title="Add files manually" icon="cloud-upload-outline" onPress={() => navigate('records', { tool: 'classic' })} />
           <WorkspaceLink title="Review imports" icon="file-tray-outline" onPress={() => navigate('imports')} />
         </View> : null}
 
