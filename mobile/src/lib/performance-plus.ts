@@ -66,6 +66,7 @@ type VaultDatabase = { public: { Tables: {
   queue_xero_import_for_customer_account: { Args: { p_queue_id: string; p_workshop_contact_id: string; p_workshop_vehicle_id: string }; Returns: Record<string, unknown> };
   queue_xero_import_for_customer_account_confirmed: { Args: { p_queue_id: string; p_workshop_contact_id: string; p_workshop_vehicle_id: string }; Returns: Record<string, unknown> };
   create_xero_waiting_customer: { Args: { p_queue_id: string; p_display_name: string; p_email: string; p_mobile: string; p_registration: string; p_year: number; p_make: string; p_model: string }; Returns: Record<string, unknown> };
+  save_xero_waiting_workspace: { Args: { p_queue_id: string; p_workshop_contact_id?: string; p_workshop_vehicle_id?: string; p_details?: { name: string; email: string; mobile: string; registration: string; year: number; make: string; model: string }; p_create_workspace: boolean; p_xero_contact_id?: string }; Returns: Record<string, unknown> };
   ignore_xero_import: { Args: { p_queue_id: string }; Returns: undefined };
 }; Enums: Record<never, never>; CompositeTypes: Record<never, never> } };
 // Same authenticated connection and RLS boundary as the existing app.

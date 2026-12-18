@@ -7,6 +7,7 @@ import { KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, Text
 import { Field, FormInput, PrimaryButton } from '@/components/ui';
 import { CalendarDateField } from '@/components/calendar-date-field';
 import { StaffScrollSelect } from '@/components/staff-scroll-select';
+import { StaffXeroDirectory, type XeroDirectoryContact } from '@/components/staff-xero-directory';
 import { StaffModal } from '@/components/staff-modal';
 import { colors, spacing } from '@/constants/brand';
 import { australianDateToIso, todayAustralianDate } from '@/lib/australian-date';
@@ -338,6 +339,7 @@ function workshopAccountMatch(item: VaultImportReview, snapshot: StaffPortalSnap
     ? details.reference.toUpperCase().split(/[^A-Z0-9]+/g).filter(Boolean)
     : [];
   const descriptionRegistration = normalizedEvidence(details.descriptionRegistration);
+  const contactName = normalizedEvidence(details.contactName);
   const matches = snapshot.workshopVehicles
     .filter(vehicle => {
       if (vehicle.status !== 'active') return false;
@@ -348,7 +350,8 @@ function workshopAccountMatch(item: VaultImportReview, snapshot: StaffPortalSnap
       contact: snapshot.workshopContacts.find(contact => contact.id === vehicle.workshop_contact_id && contact.status === 'active'),
       vehicle,
     }))
-    .filter((match): match is { contact: NonNullable<typeof match.contact>; vehicle: typeof match.vehicle } => Boolean(match.contact));
+    .filter((match): match is { contact: NonNullable<typeof match.contact>; vehicle: typeof match.vehicle } =>
+      Boolean(match.contact && contactName && normalizedEvidence(match.contact.display_name) === contactName));
   return matches.length === 1 ? matches[0] : null;
 }
 
@@ -417,6 +420,26 @@ function WaitingAccountCard({ item, onApproveAndInvite, owner, previewMode, snap
 }
 
 type ImportAction = '' | 'match' | 'waiting' | 'new_customer' | 'xero_only' | 'retry';
+const waitingSaveErrors: Record<string, string> = {
+  use_existing_app_customer: 'The customer or rego already has a PSI account. Choose Match to an app customer.',
+  multiple_workshop_contact_matches: 'More than one workshop customer matches. Select the correct saved workshop customer.',
+  multiple_workshop_vehicle_matches: 'More than one workshop vehicle has this rego. Review the existing vehicles first.',
+  active_workshop_customer_vehicle_required: 'That rego or customer is already linked. Choose the correct saved workshop customer and vehicle.',
+  invoice_registration_does_not_match: 'The rego differs from the one on this invoice. Check the invoice and the vehicle.',
+  xero_contact_invoice_mismatch: 'That contact does not own this Xero invoice.',
+  inspect_invoice_first: 'Inspect the invoice in Xero to confirm its date and number, then try again.',
+  workshop_job_reference_conflict: 'That invoice already has another workshop job. Check its existing vehicle before saving.',
+  parts_only_no_workshop_workspace: 'Parts-only invoices do not create workshop folders.',
+};
+function waitingSaveMessage(result?: Record<string, unknown> | null) {
+  return result?.workspaceJobId
+    ? 'Saved in Awaiting account. The workshop PC will prepare the vehicle folder on its next sync.'
+    : 'Saved privately in Awaiting account.';
+}
+function waitingSaveError(error: unknown, fallback: string) {
+  const message = (error as { message?: string } | null)?.message;
+  return message ? waitingSaveErrors[message] ?? fallback : fallback;
+}
 
 function XeroImportReviewCard({ disabled, focused, item, onDone, onMovedToWaiting, owner, snapshot, inSheet = false, previewMode = false, onDirtyChange, onBusyChange }: { disabled: boolean; focused: boolean; item: VaultImportReview; onDone: () => Promise<void>; onMovedToWaiting?: () => Promise<void>; owner: boolean; snapshot: StaffPortalSnapshot; inSheet?: boolean; previewMode?: boolean } & ChangeCallbacks) {
   const [customerId, setCustomerId] = useState('');
@@ -447,6 +470,11 @@ function XeroImportReviewCard({ disabled, focused, item, onDone, onMovedToWaitin
   const [newWaitingMake, setNewWaitingMake] = useState('');
   const [newWaitingModel, setNewWaitingModel] = useState('');
   const [newWaitingConfirmed, setNewWaitingConfirmed] = useState(false);
+  const [xeroContact, setXeroContact] = useState<XeroDirectoryContact | null>(null);
+  const [showXeroSearch, setShowXeroSearch] = useState(false);
+  const [directoryBusy, setDirectoryBusy] = useState(false);
+  const [prepareFolder, setPrepareFolder] = useState(identifiers.partsOnly !== true);
+  const enterWaitingDetails = action === 'new_customer' || (action === 'waiting' && Boolean(xeroContact));
   const vehicles = snapshot.vehicles.filter(vehicle => vehicle.customer_id === customerId && !vehicle.archived_at);
   const waitingMatch = workshopAccountMatch(item, snapshot);
   const activeWorkshopContacts = snapshot.workshopContacts.filter(contact => contact.status === 'active');
@@ -458,40 +486,42 @@ function XeroImportReviewCard({ disabled, focused, item, onDone, onMovedToWaitin
     || newWaitingName !== (contactName === 'Xero contact not loaded' ? '' : contactName)
     || newWaitingRegistration !== (typeof identifiers.descriptionRegistration === 'string' ? identifiers.descriptionRegistration : ''));
   useEffect(() => { onDirtyChange?.(dirty); }, [dirty, onDirtyChange]);
-  useEffect(() => { onBusyChange?.(working); }, [working, onBusyChange]);
+  useEffect(() => { onBusyChange?.(working || directoryBusy); }, [working, directoryBusy, onBusyChange]);
   useEffect(() => () => { onDirtyChange?.(false); onBusyChange?.(false); }, [onDirtyChange, onBusyChange]);
 
   const moveToWaiting = async () => {
-    if (previewMode || !owner || !waitingMatch || disabled || working || !['needs_review', 'failed'].includes(item.status)) return;
+    if (previewMode || !owner || !waitingMatch || disabled || working || directoryBusy || !['needs_review', 'failed'].includes(item.status)) return;
     setWorking(true); setMessage('');
     try {
-      const result = await vaultClient().rpc('queue_xero_import_for_customer_account', {
+      const result = await vaultClient().rpc('save_xero_waiting_workspace', {
         p_queue_id: item.id,
         p_workshop_contact_id: waitingMatch.contact.id,
         p_workshop_vehicle_id: waitingMatch.vehicle.id,
+        p_create_workspace: prepareFolder,
       });
       if (result.error) throw result.error;
-      setMessage('Saved privately while this customer completes their PSI account.');
+      setMessage(waitingSaveMessage(result.data));
       await (onMovedToWaiting ?? onDone)();
-    } catch {
-      setMessage('The invoice was not moved. Reopen owner security, check the workshop customer and registration, then try again.');
+    } catch (error) {
+      setMessage(waitingSaveError(error, 'The invoice could not be saved. Check the workshop customer and rego, then retry.'));
     } finally { setWorking(false); }
   };
 
   const moveSelectedToWaiting = async () => {
-    if (previewMode || !owner || !queueEligible || !waitingConfirmed || !waitingContactId || !waitingVehicleId || disabled || working) return;
+    if (previewMode || !owner || !queueEligible || !waitingConfirmed || !waitingContactId || !waitingVehicleId || disabled || working || directoryBusy) return;
     setWorking(true); setMessage('');
     try {
-      const result = await vaultClient().rpc('queue_xero_import_for_customer_account_confirmed', {
+      const result = await vaultClient().rpc('save_xero_waiting_workspace', {
         p_queue_id: item.id,
         p_workshop_contact_id: waitingContactId,
         p_workshop_vehicle_id: waitingVehicleId,
+        p_create_workspace: prepareFolder,
       });
       if (result.error) throw result.error;
-      setMessage('Saved privately while this customer completes their PSI account.');
+      setMessage(waitingSaveMessage(result.data));
       await (onMovedToWaiting ?? onDone)();
-    } catch {
-      setMessage('The invoice was not moved. Reopen owner security and check the selected workshop customer and vehicle.');
+    } catch (error) {
+      setMessage(waitingSaveError(error, 'The invoice could not be saved. Check the selected workshop customer and vehicle.'));
     } finally { setWorking(false); }
   };
 
@@ -499,27 +529,27 @@ function XeroImportReviewCard({ disabled, focused, item, onDone, onMovedToWaitin
     const year = Number(newWaitingYear);
     const validEmail = !newWaitingEmail.trim() || /^\S+@\S+\.\S+$/.test(newWaitingEmail.trim());
     const validContact = Boolean(newWaitingEmail.trim() || newWaitingMobile.replace(/\D/g, '').length >= 6);
-    if (previewMode || !owner || !queueEligible || !newWaitingConfirmed || !newWaitingName.trim() || !validEmail || !validContact || !newWaitingRegistration.trim() || !Number.isInteger(year) || year < 1900 || year > 2200 || !newWaitingMake.trim() || !newWaitingModel.trim() || disabled || working) {
+    if (previewMode || !owner || !queueEligible || !newWaitingConfirmed || !newWaitingName.trim() || !validEmail || !validContact || !newWaitingRegistration.trim() || !Number.isInteger(year) || year < 1900 || year > 2200 || !newWaitingMake.trim() || !newWaitingModel.trim() || disabled || working || directoryBusy) {
       setMessage('Add the customer name, a valid email or mobile, registration, year, make and model, then confirm the match.');
       return;
     }
     setWorking(true); setMessage('');
     try {
-      const result = await vaultClient().rpc('create_xero_waiting_customer', {
+      const result = await vaultClient().rpc('save_xero_waiting_workspace', {
         p_queue_id: item.id,
-        p_display_name: newWaitingName.trim(),
-        p_email: newWaitingEmail.trim().toLowerCase(),
-        p_mobile: newWaitingMobile.trim(),
-        p_registration: newWaitingRegistration.trim().toUpperCase(),
-        p_year: year,
-        p_make: newWaitingMake.trim(),
-        p_model: newWaitingModel.trim(),
+        p_create_workspace: prepareFolder,
+        ...(xeroContact ? { p_xero_contact_id: xeroContact.id } : {}),
+        p_details: {
+          name: newWaitingName.trim(), email: newWaitingEmail.trim().toLowerCase(),
+          mobile: newWaitingMobile.trim(), registration: newWaitingRegistration.trim().toUpperCase(),
+          year, make: newWaitingMake.trim(), model: newWaitingModel.trim(),
+        },
       });
       if (result.error) throw result.error;
-      setMessage('The customer and vehicle are saved privately. This invoice will sync after their matching PSI account is completed.');
+      setMessage(waitingSaveMessage(result.data));
       await (onMovedToWaiting ?? onDone)();
-    } catch {
-      setMessage('The waiting customer was not saved. Check whether that registration already belongs to a workshop customer, then try again.');
+    } catch (error) {
+      setMessage(waitingSaveError(error, 'The waiting customer could not be saved. Check the contact, vehicle and invoice details, then retry.'));
     } finally { setWorking(false); }
   };
 
@@ -594,13 +624,13 @@ function XeroImportReviewCard({ disabled, focused, item, onDone, onMovedToWaitin
 
   const actionOptions = owner ? [
     ...(item.status === 'needs_review' ? [{ value: 'match', label: 'Match to an app customer' }] : []),
-    ...(queueEligible ? [{ value: 'waiting', label: 'Awaiting account', sublabel: 'Existing workshop customer' }, { value: 'new_customer', label: 'New workshop customer', sublabel: 'Save privately in Awaiting account' }] : []),
+    ...(queueEligible ? [{ value: 'waiting', label: 'Existing workshop customer' }, { value: 'new_customer', label: 'New workshop customer' }] : []),
     ...(item.status === 'failed' || item.reason === 'invoice_date_requires_review' ? [{ value: 'retry', label: 'Retry Xero inspection' }] : []),
     ...(['needs_review', 'failed'].includes(item.status) ? [{ value: 'xero_only', label: 'Keep in Xero only' }] : []),
   ] : [];
-  const actionButton = action === 'waiting'
-    ? <PrimaryButton disabled={previewMode || disabled || working || (!waitingMatch && (!waitingConfirmed || !waitingVehicleId))} loading={working} label={waitingMatch ? 'Move to awaiting account' : 'Move selected invoice to waiting'} onPress={() => void (waitingMatch ? moveToWaiting() : moveSelectedToWaiting())} />
-    : action === 'new_customer' ? <PrimaryButton disabled={previewMode || !newWaitingConfirmed || disabled || working} loading={working} label="Save customer and move invoice to waiting" onPress={() => void createWaitingCustomer()} />
+  const actionButton = enterWaitingDetails
+    ? <PrimaryButton disabled={previewMode || !newWaitingConfirmed || disabled || working || directoryBusy} loading={working} label="Save customer and move invoice to waiting" onPress={() => void createWaitingCustomer()} />
+    : action === 'waiting' ? <PrimaryButton disabled={previewMode || disabled || working || directoryBusy || (!waitingMatch && (!waitingConfirmed || !waitingVehicleId))} loading={working} label={waitingMatch ? 'Move to awaiting account' : 'Move selected invoice to waiting'} onPress={() => void (waitingMatch ? moveToWaiting() : moveSelectedToWaiting())} />
       : action === 'match' ? <PrimaryButton disabled={previewMode || !canMatch || disabled || working} loading={working} label={importType === 'parts_only' ? 'Import as parts only' : 'Match and import invoice'} onPress={() => void matchAndImport()} />
         : action === 'retry' ? <PrimaryButton disabled={previewMode || disabled || working} loading={working} label="Retry Xero inspection" onPress={() => void retryInspection()} />
           : action === 'xero_only' ? <PrimaryButton disabled={previewMode || disabled || working} loading={working} label="Keep in Xero only" onPress={() => void keepInXeroOnly()} variant="outline" /> : null;
@@ -613,10 +643,19 @@ function XeroImportReviewCard({ disabled, focused, item, onDone, onMovedToWaitin
     {typeof identifiers.descriptionRegistration === 'string' ? <Text style={styles.copy}>Invoice registration · {identifiers.descriptionRegistration}</Text> : null}
     <Text style={styles.muted}>{reviewReason(item.reason)}{item.last_error_code ? ` · ${item.last_error_code.replaceAll('_', ' ')}` : ''}</Text>
     {item.status === 'pending' || item.status === 'matched' || item.status === 'processing' ? <Text style={styles.message}>Secure inspection is queued.</Text> : null}
-    {actionOptions.length ? <StaffScrollSelect label="Choose action" disabled={disabled || working} value={action} options={actionOptions} onChange={value => { setAction(value as ImportAction); setConfirmed(false); setWaitingConfirmed(false); setNewWaitingConfirmed(false); setMessage(''); }} /> : null}
-    {action === 'waiting' ? waitingMatch ? <Text style={styles.message}>Workshop customer found: {waitingMatch.contact.display_name} · {waitingMatch.vehicle.registration}. Save this invoice privately until their matching app account is completed.</Text> : <>
-      <Text style={styles.title}>Existing workshop customer</Text>
-      <Text style={styles.muted}>Choose the customer and vehicle that belong to this invoice. The invoice stays private until their matching app account is completed.</Text>
+    {actionOptions.length ? <StaffScrollSelect label="Choose action" disabled={disabled || working || directoryBusy} value={action} options={actionOptions} onChange={value => {
+      setAction(value as ImportAction); setConfirmed(false); setWaitingConfirmed(false); setNewWaitingConfirmed(false); setMessage('');
+      setXeroContact(null); setShowXeroSearch(false);
+      if (xeroContact) { setNewWaitingName(contactName === 'Xero contact not loaded' ? '' : contactName); setNewWaitingEmail(''); setNewWaitingMobile(''); }
+    }} /> : null}
+    {action === 'waiting' || action === 'new_customer' ? <>
+      <PrimaryButton label={showXeroSearch ? 'Close Xero search' : 'Find in Xero'} variant="outline" disabled={disabled || working || directoryBusy || previewMode} onPress={() => setShowXeroSearch(value => !value)} />
+      {showXeroSearch ? <StaffXeroDirectory queueId={item.id} disabled={disabled || working || previewMode} onBusyChange={setDirectoryBusy} onContact={value => {
+        setXeroContact(value); setNewWaitingName(value.name); setNewWaitingEmail(value.email); setNewWaitingMobile(value.mobile);
+        setNewWaitingConfirmed(false); setWaitingConfirmed(false); setShowXeroSearch(false); setMessage('');
+      }} /> : null}
+    </> : null}
+    {action === 'waiting' && !enterWaitingDetails ? waitingMatch ? <Text style={styles.message}>Verified workshop match · {waitingMatch.contact.display_name} · {waitingMatch.vehicle.registration}</Text> : <>
       <StaffScrollSelect label="Waiting customer" disabled={disabled || working} value={waitingContactId} options={activeWorkshopContacts.map(contact => ({ value: contact.id, label: contact.display_name, sublabel: contact.email || contact.mobile || 'Workshop customer' }))} searchable onChange={value => { setWaitingContactId(value); setWaitingVehicleId(''); setWaitingConfirmed(false); setMessage(''); }} />
       <StaffScrollSelect label="Waiting vehicle" disabled={disabled || working || !waitingContactId} value={waitingVehicleId} options={waitingVehicles.map(vehicle => ({ value: vehicle.id, label: `${vehicle.year} ${vehicle.make} ${vehicle.model}`, sublabel: vehicle.registration }))} searchable onChange={value => { setWaitingVehicleId(value); setWaitingConfirmed(false); setMessage(''); }} />
       <Pressable accessibilityRole="checkbox" accessibilityState={{ checked: waitingConfirmed }} disabled={disabled || working || !waitingVehicleId} onPress={() => setWaitingConfirmed(value => !value)} style={styles.confirm}>
@@ -624,9 +663,8 @@ function XeroImportReviewCard({ disabled, focused, item, onDone, onMovedToWaitin
         <Text style={styles.confirmText}>I checked the Xero contact and registration. This invoice belongs to the selected workshop customer and vehicle.</Text>
       </Pressable>
     </> : null}
-    {action === 'new_customer' ? <>
-      <Text style={styles.title}>New waiting customer</Text>
-      <Text style={styles.muted}>Use the exact details the customer will use in their PSI account. Saving here does not send an invitation.</Text>
+    {enterWaitingDetails ? <>
+      {xeroContact ? <Text style={styles.message}>Xero contact · {xeroContact.name}</Text> : null}
       <Field label="Customer name"><FormInput editable={!disabled && !working} maxLength={160} onChangeText={setNewWaitingName} value={newWaitingName} /></Field>
       <Field hint="Email or mobile is required" label="Email"><FormInput autoCapitalize="none" editable={!disabled && !working} keyboardType="email-address" maxLength={160} onChangeText={setNewWaitingEmail} value={newWaitingEmail} /></Field>
       <Field hint="Email or mobile is required" label="Mobile"><FormInput editable={!disabled && !working} keyboardType="phone-pad" maxLength={40} onChangeText={setNewWaitingMobile} value={newWaitingMobile} /></Field>
@@ -638,6 +676,14 @@ function XeroImportReviewCard({ disabled, focused, item, onDone, onMovedToWaitin
         <Ionicons color={colors.accent} name={newWaitingConfirmed ? 'checkbox' : 'square-outline'} size={25} />
         <Text style={styles.confirmText}>I checked these details against the customer and invoice. Save this as a workshop customer waiting for an app account.</Text>
       </Pressable>
+    </> : null}
+    {action === 'waiting' || action === 'new_customer' ? <>
+      {identifiers.partsOnly !== true ? <Pressable accessibilityRole="checkbox" accessibilityState={{ checked: prepareFolder }} disabled={disabled || working || directoryBusy}
+        onPress={() => setPrepareFolder(value => !value)} style={styles.confirm}>
+        <Ionicons color={colors.accent} name={prepareFolder ? 'checkbox' : 'square-outline'} size={25} />
+        <Text style={styles.confirmText}>Prepare a desktop folder for this workshop visit</Text>
+      </Pressable> : null}
+      <Text style={styles.muted}>The customer, invoice and rewards wait for their verified PSI app account.</Text>
     </> : null}
     {action === 'match' ? <>
       <StaffScrollSelect label="Customer" disabled={disabled || working} value={customerId} options={customerOptions(snapshot)} searchable onChange={value => { setCustomerId(value); setVehicleId(''); setConfirmed(false); setMessage(''); }} />

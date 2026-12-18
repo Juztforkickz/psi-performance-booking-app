@@ -58,6 +58,7 @@ function mountComponent(filename, exportName, props, moduleOverrides = {}) {
     '@/components/calendar-date-field': { CalendarDateField: 'CalendarDateField' },
     '@/components/month-calendar-picker': { MonthCalendarPicker: 'MonthCalendarPicker' },
     '@/components/staff-scroll-select': { StaffScrollSelect: 'Select' },
+    '@/components/staff-xero-directory': { StaffXeroDirectory: 'XeroDirectory' },
     '@/components/staff-record-publisher': { StaffRecordPublisher: 'LegacyPublisher' },
     '@/components/staff-vault-publisher': { StaffVaultPublisher: 'VaultPublisher' },
     '@/components/staff-vehicle-history': { StaffVehicleHistory: 'StaffVehicleHistory' },
@@ -445,7 +446,7 @@ test('failed fresh inspection preserves the selection and cannot create a job or
   assert(component.find('Text', node => node.children.join('').includes('sent Xero sales invoice in AUD')));
 });
 
-test('review invoice can move one registration matched workshop customer to awaiting account', async () => {
+test('review invoice can move a matching workshop name and registration to awaiting account', async () => {
   const calls = [];
   const workshopSnapshot = {
     ...snapshot,
@@ -454,7 +455,7 @@ test('review invoice can move one registration matched workshop customer to awai
   };
   const component = mountComponent('staff-vault-publisher.tsx', 'XeroImportReviewCard', {
     disabled: false, owner: true, snapshot: workshopSnapshot,
-    item: { id: 'queue-mazz', status: 'needs_review', reason: 'verified_customer_link_required', identifiers: { contactName: 'Mazztek Performance', invoiceNumber: 'INV-1651', invoiceDate: '2026-09-30', reference: 'RANGER SERVICE MAJOR BSQ453 ALL FILTERS' } },
+    item: { id: 'queue-mazz', status: 'needs_review', reason: 'verified_customer_link_required', identifiers: { contactName: 'Marek Zawadzki', invoiceNumber: 'INV-1651', invoiceDate: '2026-09-30', reference: 'RANGER SERVICE MAJOR BSQ453 ALL FILTERS' } },
     onDone: async () => { calls.push('review'); },
     onMovedToWaiting: async () => { calls.push('waiting'); },
   }, {
@@ -462,13 +463,14 @@ test('review invoice can move one registration matched workshop customer to awai
   });
   component.render();
   component.select('Choose action', 'waiting');
-  assert(component.find('Text', node => node.children.join('').startsWith('Workshop customer found: MAREK ZAWADZKI · BSQ453')));
+  assert(component.find('Text', node => node.children.join('').startsWith('Verified workshop match · MAREK ZAWADZKI · BSQ453')));
   component.press('Move to awaiting account');
   await new Promise(resolve => setTimeout(resolve, 0));
-  assert.equal(calls[0][0], 'queue_xero_import_for_customer_account');
+  assert.equal(calls[0][0], 'save_xero_waiting_workspace');
   assert.equal(calls[0][1].p_queue_id, 'queue-mazz');
   assert.equal(calls[0][1].p_workshop_contact_id, 'contact-mazz');
   assert.equal(calls[0][1].p_workshop_vehicle_id, 'workshop-ranger');
+  assert.equal(calls[0][1].p_create_workspace, true);
   assert.equal(calls[1], 'waiting');
 });
 
@@ -513,8 +515,9 @@ test('owner can manually send an existing workshop customer invoice to waiting',
   component.press('I checked the Xero contact and registration');
   component.press('Move selected invoice to waiting');
   await new Promise(resolve => setTimeout(resolve, 0));
-  assert.equal(calls[0][0], 'queue_xero_import_for_customer_account_confirmed');
+  assert.equal(calls[0][0], 'save_xero_waiting_workspace');
   assert.equal(calls[0][1].p_workshop_vehicle_id, 'workshop-ranger');
+  assert.equal(calls[0][1].p_create_workspace, true);
   assert.equal(calls[1], 'waiting');
 });
 
@@ -538,9 +541,42 @@ test('owner can create a workshop customer while moving an invoice to waiting', 
   component.press('I checked these details');
   component.press('Save customer and move invoice to waiting');
   await new Promise(resolve => setTimeout(resolve, 0));
-  assert.equal(calls[0][0], 'create_xero_waiting_customer');
-  assert.equal(calls[0][1].p_registration, 'NEW123');
+  assert.equal(calls[0][0], 'save_xero_waiting_workspace');
+  assert.equal(calls[0][1].p_details.registration, 'NEW123');
   assert.equal(calls[1], 'waiting');
+});
+
+test('action choices have no subtitles and a verified Xero contact enters the reviewed waiting flow', async () => {
+  const calls = [];
+  const component = mountComponent('staff-vault-publisher.tsx', 'XeroImportReviewCard', {
+    disabled: false, owner: true, snapshot,
+    item: { id: 'test-queue', status: 'needs_review', reason: 'verified_customer_link_required',
+      identifiers: { contactName: 'Sample Xero Customer', invoiceNumber: 'INV-TEST', invoiceDate: '2026-12-17', invoiceStatus: 'PAID', descriptionRegistration: 'DEMO123' } },
+    onDone: async () => undefined,
+  }, {
+    '@/lib/performance-plus': { aud: () => 'AUD 0.00', vaultClient: () => ({ rpc: async (name, args) => { calls.push([name, args]); return { data: { workspaceJobId: 'test-job' }, error: null }; } }) },
+  });
+  component.render();
+  const options = component.find('Select', node => node.props.label === 'Choose action').props.options;
+  assert.equal(options.length, 4);
+  assert(options.every(option => !option.sublabel));
+  component.select('Choose action', 'waiting');
+  component.press('Find in Xero');
+  const id = '5149d499-fdc8-4d96-b7d8-81651b688f84';
+  component.find('XeroDirectory').props.onContact({ id, name: 'Sample Xero Customer', email: 'xero@example.invalid', mobile: '' });
+  component.render();
+  assert.equal(calls.length, 0);
+  component.input('Year', '2020');
+  component.input('Make', 'Holden');
+  component.input('Model', 'Commodore');
+  component.press('I checked these details');
+  component.press('Save customer and move invoice to waiting');
+  await new Promise(resolve => setTimeout(resolve, 0));
+  assert.equal(calls[0][0], 'save_xero_waiting_workspace');
+  assert.equal(calls[0][1].p_xero_contact_id, id);
+  assert.equal(calls[0][1].p_details.email, 'xero@example.invalid');
+  assert.equal(calls[0][1].p_details.registration, 'DEMO123');
+  assert.equal(calls[0][1].p_create_workspace, true);
 });
 
 test('imports hide archived duplicate repair records in both the query and client result', () => {
@@ -729,11 +765,11 @@ for (const [previewMode, owner, disabled] of [[true,true,false],[false,false,fal
 }
 
 test('moving an invoice to awaiting leaves Needs action selected and does not send an invitation', async () => {
-  const item = { id: 'queue-move', source: 'xero', status: 'needs_review', reason: 'verified_customer_link_required', identifiers: { invoiceDate: '2026-10-27', invoiceNumber: 'DEMO-1', reference: 'DEMO42' } };
+  const item = { id: 'queue-move', source: 'xero', status: 'needs_review', reason: 'verified_customer_link_required', identifiers: { contactName: 'Morgan Example', invoiceDate: '2026-10-27', invoiceNumber: 'DEMO-1', reference: 'DEMO42' } };
   let sent = 0, moved = 0;
   const data = { ...snapshot, workshopContacts: [{ id:'contact-demo', display_name:'Morgan Example', status:'active' }], workshopVehicles: [{ id:'vehicle-demo', workshop_contact_id:'contact-demo', registration:'DEMO42', status:'active' }] };
   const client = { from(table) { const q = { select:()=>q, in:()=>q, is:()=>q, not:()=>q, order:()=>q, limit:async()=>({data:table==='vault_import_queue'?[item]:[],error:null}) }; return q; },
-    async rpc(name) { assert.equal(name,'queue_xero_import_for_customer_account'); item.status='waiting_for_customer'; moved++; return {}; } };
+    async rpc(name) { assert.equal(name,'save_xero_waiting_workspace'); item.status='waiting_for_customer'; moved++; return {}; } };
   const component = mountComponent('staff-vault-publisher.tsx','StaffVaultReview',{snapshot:data,owner:true,onApproveAndInvite:()=>sent++},{'@/lib/performance-plus':{vaultClient:()=>client,aud:()=>''}});
   component.render(); await new Promise(done=>setTimeout(done,15)); component.render();
   component.select('Customer or invoice','queue-move'); component.select('Choose action','waiting'); component.press('Move to awaiting account');
