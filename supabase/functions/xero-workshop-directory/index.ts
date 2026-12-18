@@ -35,7 +35,7 @@ Deno.serve(async request => {
 
   let body: { action?: unknown; queueId?: unknown; search?: unknown; page?: unknown; contactId?: unknown };
   try { body = await request.json(); } catch { return json({ error: 'invalid_request' }, 400); }
-  if (!body || !uuid(body.queueId) || !['search', 'invoice_contact'].includes(String(body.action))) return json({ error: 'invalid_request' }, 400);
+  if (!body || !uuid(body.queueId) || (body.action !== 'search' && body.action !== 'invoice_contact')) return json({ error: 'invalid_request' }, 400);
   const page = body.page ?? 1;
   if (body.action === 'search' && (typeof body.search !== 'string' || body.search.trim().length < 2
     || body.search.length > 80 || typeof page !== 'number' || !Number.isInteger(page) || page < 1 || page > 1000)) {
@@ -55,7 +55,13 @@ Deno.serve(async request => {
   try {
     const admin = createClient(url, secret, { auth });
     const directory = xeroWorkshopDirectory(await rewardsXeroAccess(admin, tenant), tenant);
-    if (body.action === 'invoice_contact') return json({ contact: await directory.exactContact(invoiceContactId) });
+    if (body.action === 'invoice_contact') {
+      return json({ contact: await directory.exactContact(invoiceContactId, {
+        id: typeof queue.identifiers.invoiceId === 'string' ? queue.identifiers.invoiceId : '',
+        registration: typeof queue.identifiers.descriptionRegistration === 'string' ? queue.identifiers.descriptionRegistration : '',
+        reference: typeof queue.identifiers.reference === 'string' ? queue.identifiers.reference : '',
+      }) });
+    }
     return json({ ...await directory.search(body.search as string, page as number), invoiceContactId });
   } catch (error) {
     const code = error instanceof Error && errors.has(error.message) ? error.message : 'xero_directory_unavailable';

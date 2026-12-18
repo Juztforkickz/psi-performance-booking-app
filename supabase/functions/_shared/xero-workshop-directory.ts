@@ -4,7 +4,9 @@ const API = 'https://api.xero.com/api.xro/2.0/';
 const PAGE_SIZE = 20;
 const MAX_RESPONSE = 1_048_576;
 type Row = Record<string, unknown>;
-export type DirectoryContact = { id: string; name: string; email: string; mobile: string; invoiceNumber?: string };
+type DirectoryVehicle = { registration: string; year: string; make: string; model: string };
+export type DirectoryContact = { id: string; name: string; email: string; mobile: string; invoiceNumber?: string; vehicle?: DirectoryVehicle };
+type InvoiceContext = { id: string; registration: string; reference: string };
 
 function row(value: unknown): Row {
   return value && typeof value === 'object' && !Array.isArray(value) ? value as Row : {};
@@ -17,12 +19,55 @@ function text(value: unknown, length: number) {
 function contact(value: unknown, invoiceNumber?: string): DirectoryContact | null {
   const item = row(value);
   const id = item.ContactID;
-  const name = text(item.Name, 160);
+  const name = text(item.Name, 160) || [text(item.FirstName, 80), text(item.LastName, 80)].filter(Boolean).join(' ').slice(0, 160);
   if (!uuid(id) || !name || (item.ContactStatus && item.ContactStatus !== 'ACTIVE')) return null;
   const phones = Array.isArray(item.Phones) ? item.Phones.map(row) : [];
-  const phone = phones.find(entry => entry.PhoneType === 'MOBILE' && text(entry.PhoneNumber, 40));
-  const mobile = phone ? [phone.PhoneCountryCode, phone.PhoneAreaCode, phone.PhoneNumber].map(value => text(value, 18)).join('').slice(0, 40) : '';
+  const phoneNumber = (phone: Row) => {
+    const number = text(phone.PhoneNumber, 30);
+    if (number.replace(/\D/g, '').length < 6) return '';
+    if (number.startsWith('+')) return number;
+    const country = text(phone.PhoneCountryCode, 5);
+    const area = text(phone.PhoneAreaCode, 6);
+    if (number.startsWith('0') && !area) return number;
+    return [country, area, number].filter(Boolean).join(' ').slice(0, 40);
+  };
+  const mobile = phones.filter(phone => phone.PhoneType === 'MOBILE').map(phoneNumber).find(Boolean)
+    ?? phones.filter(phone => phone.PhoneType === 'DEFAULT' || phone.PhoneType === 'DDI')
+      .map(phoneNumber).find(number => /^(?:04|614)\d{8}$/.test(number.replace(/\D/g, '')))
+    ?? '';
   return { id, name, email: text(item.EmailAddress, 160), mobile, ...(invoiceNumber ? { invoiceNumber } : {}) };
+}
+
+function vehicleDetails(descriptions: string[], invoice: InvoiceContext): DirectoryVehicle | undefined {
+  const explicitRegistration = invoice.registration.toUpperCase();
+  const referenceTokens = new Set(invoice.reference.toUpperCase().split(/[^A-Z0-9]+/));
+  const candidates: DirectoryVehicle[] = [];
+  for (const description of descriptions) {
+    const values = new Map<string, Set<string>>();
+    for (const match of description.matchAll(/(?:^|[\n;,|])\s*(?:vehicle\s+)?(registration|rego|reg|year|make|model)\s*[:#=]\s*([^\r\n;,|]+)/gi)) {
+      const label = /^(?:reg|rego|registration)$/i.test(match[1]) ? 'registration' : match[1].toLowerCase();
+      const found = values.get(label) ?? new Set<string>();
+      found.add(match[2].trim());
+      values.set(label, found);
+    }
+    const single = (key: string) => {
+      const found = values.get(key);
+      return found?.size === 1 ? [...found][0] : '';
+    };
+    const registration = single('registration').toUpperCase().replace(/[ -]/g, '');
+    if (!/^[A-Z0-9]{2,10}$/.test(registration)
+      || (explicitRegistration ? registration !== explicitRegistration : !referenceTokens.has(registration))) continue;
+    const year = single('year');
+    candidates.push({ registration, year: /^(?:19\d{2}|20\d{2}|21\d{2}|2200)$/.test(year) ? year : '',
+      make: text(single('make'), 80), model: text(single('model'), 100) });
+  }
+  const plates = new Set(candidates.map(candidate => candidate.registration));
+  if (plates.size !== 1) return undefined;
+  const unambiguous = (key: 'year' | 'make' | 'model') => {
+    const alternatives = new Map(candidates.filter(candidate => candidate[key]).map(candidate => [candidate[key].toLowerCase(), candidate[key]]));
+    return alternatives.size === 1 ? [...alternatives.values()][0] : '';
+  };
+  return { registration: [...plates][0], year: unambiguous('year'), make: unambiguous('make'), model: unambiguous('model') };
 }
 
 export function xeroWorkshopDirectory(accessToken: string, tenantId: string, request: typeof fetch = fetch) {
@@ -65,13 +110,27 @@ export function xeroWorkshopDirectory(accessToken: string, tenantId: string, req
   }
 
   return {
-    async exactContact(id: string) {
+    async exactContact(id: string, invoice?: InvoiceContext) {
       if (!uuid(id)) throw new Error('invalid_xero_contact');
       const response = await get('Contacts/' + id);
       const results = Array.isArray(response.Contacts) ? response.Contacts : [];
       const found = results.length === 1 ? contact(results[0]) : null;
       if (!found || found.id !== id) throw new Error('xero_contact_unavailable');
-      return found;
+      if (!invoice || !uuid(invoice.id)) return found;
+      const [history, invoiceDetails] = await Promise.all([
+        get('Contacts/' + id + '/History').catch(() => ({} as Row)),
+        get('Invoices/' + invoice.id).catch(() => ({} as Row)),
+      ]);
+      const notes = Array.isArray(history.HistoryRecords)
+        ? history.HistoryRecords.map(row).filter(record => /\bnote\b/i.test(text(record.Changes, 120)))
+          .map(record => text(record.Details, 6000)) : [];
+      const records = Array.isArray(invoiceDetails.Invoices) ? invoiceDetails.Invoices : [];
+      const invoiceRecord = records.length === 1 ? row(records[0]) : {};
+      const descriptions = invoiceRecord.InvoiceID === invoice.id && row(invoiceRecord.Contact).ContactID === id
+        && Array.isArray(invoiceRecord.LineItems)
+        ? invoiceRecord.LineItems.map(row).map(line => text(line.Description, 6000)) : [];
+      const vehicle = vehicleDetails([descriptions.join('\n'), ...notes], invoice);
+      return vehicle ? { ...found, vehicle } : found;
     },
     async search(term: string, page: number) {
       const searchTerm = term.trim();

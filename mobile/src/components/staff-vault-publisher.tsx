@@ -652,6 +652,11 @@ function XeroImportReviewCard({ disabled, focused, item, onDone, onMovedToWaitin
       <PrimaryButton label={showXeroSearch ? 'Close Xero search' : 'Find in Xero'} variant="outline" disabled={disabled || working || directoryBusy || previewMode} onPress={() => setShowXeroSearch(value => !value)} />
       {showXeroSearch ? <StaffXeroDirectory queueId={item.id} disabled={disabled || working || previewMode} onBusyChange={setDirectoryBusy} onContact={value => {
         setXeroContact(value); setNewWaitingName(value.name); setNewWaitingEmail(value.email); setNewWaitingMobile(value.mobile);
+        const savedVehicle = waitingMatch?.vehicle;
+        setNewWaitingRegistration(value.vehicle?.registration || savedVehicle?.registration || newWaitingRegistration);
+        setNewWaitingYear(value.vehicle?.year || (savedVehicle?.year ? String(savedVehicle.year) : newWaitingYear));
+        setNewWaitingMake(value.vehicle?.make || savedVehicle?.make || newWaitingMake);
+        setNewWaitingModel(value.vehicle?.model || savedVehicle?.model || newWaitingModel);
         setNewWaitingConfirmed(false); setWaitingConfirmed(false); setShowXeroSearch(false); setMessage('');
       }} /> : null}
     </> : null}
@@ -665,6 +670,8 @@ function XeroImportReviewCard({ disabled, focused, item, onDone, onMovedToWaitin
     </> : null}
     {enterWaitingDetails ? <>
       {xeroContact ? <Text style={styles.message}>Xero contact · {xeroContact.name}</Text> : null}
+      {xeroContact && (!newWaitingRegistration || !newWaitingYear || !newWaitingMake || !newWaitingModel)
+        ? <Text style={styles.muted}>Check the rego and fill in any vehicle details that are still blank.</Text> : null}
       <Field label="Customer name"><FormInput editable={!disabled && !working} maxLength={160} onChangeText={setNewWaitingName} value={newWaitingName} /></Field>
       <Field hint="Email or mobile is required" label="Email"><FormInput autoCapitalize="none" editable={!disabled && !working} keyboardType="email-address" maxLength={160} onChangeText={setNewWaitingEmail} value={newWaitingEmail} /></Field>
       <Field hint="Email or mobile is required" label="Mobile"><FormInput editable={!disabled && !working} keyboardType="phone-pad" maxLength={40} onChangeText={setNewWaitingMobile} value={newWaitingMobile} /></Field>

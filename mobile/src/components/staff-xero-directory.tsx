@@ -5,7 +5,14 @@ import { Field, FormInput, PrimaryButton } from '@/components/ui';
 import { colors } from '@/constants/brand';
 import { getSupabaseClient } from '@/lib/supabase';
 
-export type XeroDirectoryContact = { id: string; name: string; email: string; mobile: string; invoiceNumber?: string };
+export type XeroDirectoryContact = {
+  id: string;
+  name: string;
+  email: string;
+  mobile: string;
+  invoiceNumber?: string;
+  vehicle?: { registration: string; year: string; make: string; model: string };
+};
 type DirectoryResponse = { contact?: XeroDirectoryContact; contacts?: XeroDirectoryContact[]; invoiceContactId?: string; hasMore?: boolean; error?: string };
 
 const errorMessages: Record<string, string> = {
