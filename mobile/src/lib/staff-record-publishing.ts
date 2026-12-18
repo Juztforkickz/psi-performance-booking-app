@@ -253,7 +253,7 @@ export async function publishPsiInvoice(input: InvoicePublishInput): Promise<Pub
   return { attachmentStored: true, attachmentWarning: null, record: data };
 }
 
-async function requireAal2StaffActor() {
+export async function requireAal2StaffActor() {
   const supabase = getSupabaseClient();
   const [{ data: userData, error: userError }, { data: assurance, error: assuranceError }] = await Promise.all([
     supabase.auth.getUser(),

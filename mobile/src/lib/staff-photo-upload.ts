@@ -13,7 +13,7 @@ const sha = async (bytes: ArrayBuffer) => Array.from(new Uint8Array(await Crypto
 const decoded = (bytes: ArrayBuffer) => decode(new Uint8Array(bytes), { useTArray: true, maxResolutionInMP: 5, maxMemoryUsageInMB: 128 });
 const signature = (bytes: ArrayBuffer) => photoSignature(decoded(bytes));
 
-async function prepare(file: DocumentPickerAsset) {
+export async function prepareWorkshopAttachment(file: DocumentPickerAsset) {
   if (file.size && file.size > 40 * 1024 * 1024) throw new Error('Choose source files smaller than 40 MB.');
   const raw = await readUploadBytes(file.uri);
   if (!raw.byteLength || raw.byteLength > 40 * 1024 * 1024) throw new Error('Choose source files smaller than 40 MB.');
@@ -61,7 +61,7 @@ async function signedBytes(path: string) {
   return readUploadBytes(signed.data.signedUrl);
 }
 
-async function ensureObject(path: string, bytes: ArrayBuffer, mime: string) {
+export async function ensureWorkshopAttachmentObject(path: string, bytes: ArrayBuffer, mime: string) {
   const uploaded = await getSupabaseClient().storage.from('performance-vault').upload(path, bytes, { contentType: mime, cacheControl: '0', upsert: false });
   if (!uploaded.error) return;
   if (!['409', 'Duplicate'].includes(String((uploaded.error as { statusCode?: string }).statusCode)) && !/already exists|duplicate/i.test(uploaded.error.message)) throw uploaded.error;
@@ -89,7 +89,7 @@ export async function publishVehiclePhotos(input: { customerId: string; vehicleI
     let stage = 'Reading the selected file';
     try {
       progress(`Checking file ${index + 1} of ${input.files.length}…`);
-      const prepared = await prepare(file);
+      const prepared = await prepareWorkshopAttachment(file);
       stage = 'Checking existing photos';
       let duplicate = existing.some(asset => asset.sha256 === prepared.digest || asset.source_sha256 === prepared.sourceSha);
       if (!duplicate && prepared.visual) for (const asset of existing) {
@@ -134,8 +134,8 @@ export async function publishVehiclePhotos(input: { customerId: string; vehicleI
       stage = 'Uploading the photo';
       progress(`Uploading file ${index + 1} of ${input.files.length}…`);
       if (!asset.ready) {
-        await ensureObject(asset.object_path, prepared.bytes, prepared.mime);
-        if (prepared.thumb && asset.thumbnail_path) await ensureObject(asset.thumbnail_path, prepared.thumb, 'image/jpeg');
+        await ensureWorkshopAttachmentObject(asset.object_path, prepared.bytes, prepared.mime);
+        if (prepared.thumb && asset.thumbnail_path) await ensureWorkshopAttachmentObject(asset.thumbnail_path, prepared.thumb, 'image/jpeg');
         const ready = await client.from('vault_assets').update({ ready: true }).eq('id', asset.id);
         if (ready.error) throw ready.error;
       }
