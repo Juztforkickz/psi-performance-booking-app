@@ -313,6 +313,8 @@ def verify_manifest(manifest, connection=None):
             vehicles = connection.call('/rest/v1/workshop_vehicles?select=registration,workshop_contact_id,status&id=eq.' + manifest['workshop_vehicle_id'])
             if len(vehicles) != 1 or vehicles[0]['registration'] != manifest['registration'] or vehicles[0]['status'] != 'active' or vehicles[0]['workshop_contact_id'] != manifest['workshop_contact_id']:
                 raise ValueError('Workshop-only vehicle identity changed; PSI must review the folder')
+        if isinstance(getattr(connection, 'verified_jobs', None), dict):
+            connection.verified_jobs[manifest['job_id']] = dict(manifest)
     return manifest
 
 def _safe_folder_part(value, limit):
@@ -2839,6 +2841,237 @@ def process_job(folder, connection=None):
             atomic_json(state_path, state)
     return state
 
+WATCH_LOCAL_SECONDS = 10
+WATCH_REMOTE_SECONDS = 300
+WATCH_FULL_SECONDS = 24 * 60 * 60
+WATCH_STATE_SCHEMA = 1
+WATCH_MAX_FOLDERS = 8192
+
+
+def _reset_scan_cache(connection):
+    if connection is not None:
+        connection.verified_jobs = {}
+        connection.profile_scope_rows = {}
+        connection.report_scopes = set()
+        connection.report_rows = {}
+
+
+def _watch_path(root):
+    path = root / '.psi-watch-state.json'
+    if path.is_symlink():
+        raise ValueError('Watcher state must not be a symlink')
+    return path
+
+
+def read_watch_state(root):
+    """Scheduling hints only, never authorization or an upload receipt."""
+    path = _watch_path(root)
+    try:
+        if not path.is_file() or path.stat().st_size > 8 * 1024 * 1024:
+            return {'schema': WATCH_STATE_SCHEMA, 'folders': {}, 'last_full': 0}
+        state = json.loads(path.read_text(encoding='utf-8-sig'))
+        if state.get('schema') != WATCH_STATE_SCHEMA or not isinstance(state.get('folders'), dict):
+            raise ValueError('Unsupported watcher scheduling state')
+        if len(state['folders']) > WATCH_MAX_FOLDERS:
+            raise ValueError('Watcher scheduling state exceeds limit')
+        return state
+    except (OSError, TypeError, ValueError, AttributeError):
+        # A malformed scheduler cache is never trusted. Receipts are independent.
+        return {'schema': WATCH_STATE_SCHEMA, 'folders': {}, 'last_full': 0}
+
+
+def _watch_finite(value, fallback=0):
+    try:
+        n = float(value)
+        return n if 0 <= n < 10**11 else fallback
+    except (TypeError, ValueError):
+        return fallback
+
+
+def _watch_folder_key(root, folder):
+    relative = str(folder.relative_to(root)).replace('\\', '/')
+    # Persist hashes only, not customer names or identifiers.
+    return hashlib.sha256(relative.encode('utf-8')).hexdigest()
+
+
+def local_work_fingerprint(folder, now):
+    """Cheap file-stat snapshot for source changes. Ignore watcher-generated receipts/history."""
+    watched = []
+    # Owner/vehicle/job marker updates must trigger a new verified processing pass.
+    for candidate in (folder / 'psi-job.json', folder / '.psi-linked-jobs.json',
+                      folder / VEHICLE_WORKSPACE_MARKER, folder.parent / CUSTOMER_FOLDER_MARKER):
+        if candidate.is_file() and not candidate.is_symlink():
+            st = candidate.stat()
+            watched.append((str(candidate), st.st_size, st.st_mtime_ns))
+    for category in sorted(set(CATEGORIES) | set(CATEGORY_ALIASES) | set(LEGACY_PHOTO_CATEGORIES)):
+        path = folder / category
+        if not path.is_dir() or path.is_symlink():
+            continue
+        # Legacy category subfolders are flattened by the existing uploader.
+        for source in sorted(path.iterdir()):
+            if source.is_symlink():
+                continue
+            if source.is_file():
+                children = [source]
+            elif source.is_dir() and category in ('Workshop photos', 'photos'):
+                children = [p for p in source.iterdir() if p.is_file() and not p.is_symlink()]
+            else:
+                continue
+            for item in children:
+                if item.suffix.lower() not in IMAGE_SUFFIXES + ('.pdf', '.txt'):
+                    continue
+                st = item.stat()
+                # A copy still settling is reconsidered as soon as five seconds pass.
+                watched.append((str(item.relative_to(folder)), st.st_size, st.st_mtime_ns,
+                                now - st.st_mtime >= 5))
+    return _report_revision(sorted(watched))
+
+
+def _watch_retry_due(entry, now):
+    retry = _watch_finite(entry.get('retry_at'))
+    return bool(retry) and (retry <= now or retry > now + 3600)
+
+
+def _watch_failed(entry, now):
+    n = min(6, int(_watch_finite(entry.get('failures'))) + 1)
+    entry.update(failures=n, retry_at=now + min(3600, 10 * (2 ** n) if n < 6 else 3600))
+
+
+def _folder_needs_retry(folder):
+    path = folder / '.psi-upload-status.json'
+    if not path.is_file():
+        return False
+    try:
+        state = json.loads(path.read_text(encoding='utf-8-sig'))
+        return (state.get('status') == 'needs_review'
+                or any(isinstance(value, dict) and value.get('status') == 'needs_review'
+                       for key, value in state.items() if not key.startswith('_')))
+    except (OSError, ValueError, AttributeError):
+        return True
+
+
+def remote_work_fingerprint(folder, connection):
+    """Compare current, batched, live-verified metadata; reuse this cycle's report reads."""
+    primary = sync_manifest_for(folder, connection)
+    if primary.get('schema') == 2:
+        return _report_revision(primary)
+    photo_index = published_photos(connection, primary, for_download=True)
+    value = {'primary': primary, 'photos': photo_index}
+    if not primary.get('profile_only'):
+        value['links'] = linked_job_manifests(folder, primary, connection)
+        value['records'] = _report_rows(connection, 'vault_records', primary,
+            filters='&published_at=not.is.null&kind=neq.media')
+        value['assets'] = _report_rows(connection, 'vault_assets', primary,
+            select='*,vault_records!inner(kind,published_at)',
+            filters='&ready=eq.true&vault_records.published_at=not.is.null&vault_records.kind=neq.media')
+        for table in ('repair_records', 'recommended_work', 'dyno_records', 'invoices'):
+            value[table] = _report_rows(connection, table, primary, filters='&archived_at=is.null')
+        value['vehicle_files'] = _report_rows(connection, 'vehicle_files', primary,
+            filters='&archived_at=is.null&file_kind=neq.vehicle_photo')
+    return _report_revision(value)
+
+
+def watch_cycle(root, connection, args, state, now, *, remote_due=False, force_full=False):
+    """Local changes are quick and isolated; no remote requests from a truly idle local poll."""
+    folders = state.setdefault('folders', {})
+    errors = []
+    full = bool(connection and remote_due and (force_full or
+        now - _watch_finite(state.get('last_full')) >= WATCH_FULL_SECONDS
+        or _watch_finite(state.get('last_full')) > now))
+    if connection:
+        _reset_scan_cache(connection)
+        if remote_due:
+            jobs, sync_errors = sync_job_folders(root, connection, max(0, args.sync_days_back))
+            if jobs:
+                print(f'Synced {len(jobs)} confirmed/manual workshop job folder(s).')
+            for error in sync_errors:
+                print('Job folder needs review: ' + error)
+            errors.extend(sync_errors)
+            if args.manifest_inbox:
+                imported = import_manifest_inbox(root, args.manifest_inbox, connection)
+                if imported:
+                    print(f'Imported {len(imported)} downloaded PSI job file(s).')
+    # The local source scan never calls Supabase.
+    job_folders, review_folders = local_folder_scan(root)
+    if len(job_folders) > WATCH_MAX_FOLDERS:
+        raise ValueError('Workshop folder count exceeds safe watcher limits')
+    if connection and remote_due:
+        configure_report_scan(connection, job_folders)
+    next_keys = set()
+    scheduled_local = []
+    changed = False
+    for folder in review_folders:
+        path = folder / '.psi-upload-status.json'
+        # Do not keep rewriting the same marker or overwrite prior receipts.
+        try:
+            prior = json.loads(path.read_text(encoding='utf-8-sig')) if path.exists() else {}
+        except (OSError, ValueError):
+            prior = {}
+        if prior.get('status') != 'needs_review' or prior.get('error') != 'No verified psi-job.json; nothing uploaded':
+            mark_folder_review(folder, 'No verified psi-job.json; nothing uploaded')
+    for folder in job_folders:
+        check_pause(connection)
+        key = _watch_folder_key(root, folder)
+        next_keys.add(key)
+        entry = folders.setdefault(key, {})
+        if not isinstance(entry, dict):
+            entry = folders[key] = {}
+        try:
+            local = local_work_fingerprint(folder, now)
+            changed_source = entry.get('local') != local
+            retry_due = _watch_retry_due(entry, now)
+            if remote_due and connection and (full or changed_source or retry_due or not entry.get("retry_at")):
+                digest = remote_work_fingerprint(folder, connection)
+                if full or changed_source or retry_due or digest != entry.get('remote'):
+                    sync_portal_records(folder, connection)
+                    entry['remote'] = digest
+                    changed = True
+            if (changed_source or retry_due or full) and not (entry.get('retry_at') and not retry_due and not full):
+                scheduled_local.append((folder, entry, local))
+        except PauseRequested:
+            raise
+        except Exception as error:
+            mark_folder_review(folder, error)
+            _watch_failed(entry, now)
+            errors.append(str(error))
+            changed = True
+    # Fresh live identity validation immediately before each changed upload batch.
+    # No report cache or earlier ownership results carry across that boundary.
+    for folder, entry, before_local in scheduled_local:
+        check_pause(connection)
+        try:
+            if connection:
+                _reset_scan_cache(connection)
+            process_job(folder, connection)
+            entry['local'] = before_local  # New files arriving during a scan remain detectable.
+            if _folder_needs_retry(folder):
+                _watch_failed(entry, now)
+                errors.append('Folder has unresolved receipts')
+            else:
+                entry.pop('failures', None)
+                entry.pop('retry_at', None)
+            changed = True
+        except PauseRequested:
+            raise
+        except Exception as error:
+            mark_folder_review(folder, error)
+            _watch_failed(entry, now)
+            errors.append(str(error))
+            changed = True
+    for old in set(folders) - next_keys:
+        folders.pop(old, None)
+        changed = True
+    if full:
+        # Retry only affected folders, not the whole daily audit every five minutes.
+        state['last_full'] = now
+        changed = True
+    if changed:
+        atomic_json(_watch_path(root), state)
+        hide_windows_folder(_watch_path(root))
+    return {'processed': len(scheduled_local), 'remote': remote_due, 'full': full,
+            'error_count': len(errors)}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--root', required=True)
@@ -2897,10 +3130,39 @@ def main():
     if connection:
         connection.pause_file = args.stop_file
     try:
-        while True:
-            if args.stop_file and Path(args.stop_file).exists():
-                print('Automatic watcher stopped by the desktop controls.')
-                break
+        if args.watch:
+            schedule = read_watch_state(root)
+            mode = 'connected' if connection else 'prepare'
+            if schedule.get('mode') != mode:
+                schedule = {'schema': WATCH_STATE_SCHEMA, 'folders': {}, 'last_full': 0, 'mode': mode}
+            next_remote = 0.0
+            while True:
+                if args.stop_file and Path(args.stop_file).exists():
+                    print('Automatic watcher stopped by the desktop controls.')
+                    break
+                now = time.time()
+                remote_due = bool(connection and (now >= next_remote or next_remote > now + WATCH_REMOTE_SECONDS))
+                if remote_due:
+                    next_remote = now + WATCH_REMOTE_SECONDS
+                try:
+                    result = watch_cycle(root, connection, args, schedule, now, remote_due=remote_due)
+                    if remote_due or result['processed'] or result['error_count']:
+                        print(f'Watch scan: {result["processed"]} changed/reaudit folder(s); remote={remote_due}; full={result["full"]}; review={result["error_count"]}.')
+                    if remote_due and result['error_count']:
+                        print('Review held; existing receipts preserved. Retrying with bounded backoff.')
+                except PauseRequested:
+                    raise
+                except Exception as error:
+                    # A failed remote sweep must not stop local change detection.
+                    print('Watch scan delayed for review:', error)
+                    if remote_due:
+                        next_remote = now + min(60, WATCH_REMOTE_SECONDS)
+                for _ in range(WATCH_LOCAL_SECONDS):
+                    if args.stop_file and Path(args.stop_file).exists():
+                        break
+                    time.sleep(1)
+        else:
+            # Preserve existing one-shot/manual scan and explicit prepare-only behavior.
             if connection:
                 folders, sync_errors = sync_job_folders(root, connection, max(0, args.sync_days_back))
                 if folders:
@@ -2924,13 +3186,7 @@ def main():
                     process_job(folder, connection)
                 except Exception as error:
                     mark_folder_review(folder, error)
-            print('Scan complete. Check each job folder’s .psi-upload-status.json for results.')
-            if not args.watch:
-                break
-            for _ in range(30):
-                if args.stop_file and Path(args.stop_file).exists():
-                    break
-                time.sleep(1)
+            print("Scan complete. Check each job folder's .psi-upload-status.json for results.")
     except PauseRequested:
         print('Automatic watcher paused safely. Completed uploads and file receipts are preserved.')
         return 0
