@@ -114,19 +114,32 @@ class WorkshopImporterTests(unittest.TestCase):
         pdf = primary / 'Invoice archive' / 'INV-1649.pdf'
         pdf.write_bytes(b'%PDF-1.7\nfixture\n%%EOF')
         os.utime(pdf, (time.time() - 10, time.time() - 10))
+        record_id = '00000000-0000-4000-8000-000000001649'
+        owner = {'customer_id': self.manifest['customer_id'], 'vehicle_id': self.manifest['vehicle_id']}
+        fixture_digest = hashlib.sha256(pdf.read_bytes()).hexdigest()
         def read_only(path, method='GET', **kwargs):
             self.assertEqual(method, 'GET')
+            self.assertIn('customer_id=eq.' + owner['customer_id'], path)
+            self.assertIn('vehicle_id=eq.' + owner['vehicle_id'], path)
+            if path.startswith('/rest/v1/vault_assets?'):
+                return [{'record_id': record_id, 'sha256': fixture_digest, **owner}]
             self.assertTrue(path.startswith('/rest/v1/vault_records?'))
-            self.assertIn('customer_id=eq.' + self.manifest['customer_id'], path)
-            self.assertIn('vehicle_id=eq.' + self.manifest['vehicle_id'], path)
-            return [{'id': 'existing-invoice', 'title': 'Xero invoice INV-1649',
-                     'customer_id': self.manifest['customer_id'], 'vehicle_id': self.manifest['vehicle_id']}]
+            if 'invoice_canonical_id=eq.' in path:
+                return []
+            return [{'id': record_id, 'title': 'Xero invoice INV-1649', **owner}]
         connection.call = read_only
         state = process_job(primary, connection)
         entry = state[str(pdf.relative_to(primary))]
-        self.assertEqual(entry['record_id'], 'existing-invoice')
+        self.assertEqual(entry['record_id'], record_id)
         self.assertTrue(entry['deduplicated'])
         process_job(primary, connection)
+        pdf.write_bytes(b'%PDF-1.7\nDISTINCT revision\n%%EOF')
+        os.utime(pdf, (time.time() - 10, time.time() - 10))
+        state = process_job(primary, connection)
+        entry = state[str(pdf.relative_to(primary))]
+        self.assertEqual(entry['status'], 'needs_review')
+        self.assertIn('Different PDF', entry['error'])
+        self.assertTrue(pdf.exists())
 
     def test_invoice_job_reused_only_after_staff_selection(self):
         vehicle = {'id': 'vehicle', 'customer_id': 'customer'}
