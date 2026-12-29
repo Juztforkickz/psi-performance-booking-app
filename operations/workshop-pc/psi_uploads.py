@@ -2533,10 +2533,21 @@ def sync_portal_records(folder, connection):
         title = (re.sub(r'^(?:xero\s+)?invoice\s+', '', record['title'], flags=re.IGNORECASE).strip()
                  if record['kind'] == 'invoice' and invoice_identity(record['title']) else None)
         title = title or asset.get('caption') or record['title'] or asset['id']
+        history_identity = invoice_identity(record['title']) if record.get('invoice_canonical_id') else None
+        if record['kind'] == 'invoice':
+            number = invoice_identity(record['title'])
+            root = by_id.get(record.get('invoice_canonical_id') or record['id'])
+            prior = state.get('_current_invoice_pdf', {}).get(number, {})
+            if root and number:
+                related, known = _invoice_group_assets(root, by_id, assets)
+                if (prior.get('sha256') in known and prior.get('record_id') in related
+                        and root.get('invoice_current_record_id') == prior['record_id']
+                        and root.get('invoice_current_asset_sha256') == prior['sha256']):
+                    history_identity = None if asset.get('sha256') == prior['sha256'] else number
         save(REPORT_CATEGORIES[record['kind']], 'vault_asset:' + asset['id'], _report_revision(asset), title,
              lambda a=asset: (read_cloud_photo(connection, a, primary)[0], a['mime_type']),
              manifests[record['job_id']], record['id'], source_reference=record.get('source_reference'),
-             invoice_history=invoice_identity(record['title']) if record.get('invoice_canonical_id') else None)
+             invoice_history=history_identity)
     for record in by_id.values():
         if record['kind'] != 'service' and record['id'] in attached:
             continue
@@ -2588,6 +2599,159 @@ def sync_portal_records(folder, connection):
     return downloaded
 
 
+def invoice_pdf_evidence(path, expected_identity):
+    """Extract explicit invoice number, total and amount due; never infer from name/time."""
+    from decimal import Decimal, InvalidOperation
+    try:
+        from pypdf import PdfReader
+        if path.stat().st_size > 20 * 1024 * 1024:
+            return None
+        reader = PdfReader(path, strict=False)
+        if reader.is_encrypted or len(reader.pages) > 100:
+            return None
+        text = '\n'.join(page.extract_text() or '' for page in reader.pages)
+        identity = re.findall(r'(?im)^\s*invoice\s+number\s*[:\s]+(INV[\s\-\ue088]*[0-9]{3,8})\b', text)
+        if not identity or {invoice_identity(label) for label in identity} != {expected_identity}:
+            return None
+        amounts = r'([$]?\s*[0-9][0-9,]*\.[0-9]{2})'
+        due = re.findall(r'(?im)^\s*amount\s+due\s*[:\s]*' + amounts, text)
+        total = re.findall(r'(?im)^\s*total\s+(?:AUD\s+)?' + amounts, text)
+        def cents(items):
+            return {int(Decimal(re.sub(r'[^0-9.]', '', x)) * 100) for x in items}
+        dues, totals = cents(due), cents(total)
+        if len(dues) != 1 or len(totals) != 1:
+            return None
+        due_value, total_value = next(iter(dues)), next(iter(totals))
+        if not 0 <= due_value <= total_value or total_value <= 0:
+            return None
+        # A zero balance requires explicit full payment, not simply an empty/credit invoice.
+        if due_value == 0:
+            payments = cents(re.findall(r'(?im)^\s*less\s+amount\s+paid\s*[:\s]*' + amounts, text))
+            if payments != {total_value}:
+                return None
+        return total_value, due_value
+    except Exception:
+        return None
+
+
+def _invoice_group_assets(root, records, assets):
+    related = {root['id']} | {r['id'] for r in records.values()
+        if r.get('invoice_canonical_id') == root['id']
+        and r.get('customer_id') == root.get('customer_id')
+        and r.get('vehicle_id') == root.get('vehicle_id')
+        and invoice_identity(r.get('title', '')) == invoice_identity(root.get('title', ''))}
+    return related, {a['sha256'] for a in assets if a.get('record_id') in related
+        and a.get('ready') and a.get('mime_type') == 'application/pdf'
+        and a.get('customer_id') == root.get('customer_id')
+        and a.get('vehicle_id') == root.get('vehicle_id') and a.get('sha256')}
+
+
+def _review_invoice_pdfs(folder, state, root, records, assets):
+    """Return unique paid PDF evidence + approved matching candidates; otherwise preserve files."""
+    number = invoice_identity(root.get('title', ''))
+    directory = folder / 'Invoice archive'
+    history = folder / '.psi-invoice-history' / number
+    related, hashes = _invoice_group_assets(root, records, assets)
+    if history.is_symlink() or history.parent.is_symlink():
+        raise ValueError('Invoice history must not use symlinks')
+    candidates = []
+    for parent in (directory, history):
+        if not parent.is_dir():
+            continue
+        for path in parent.iterdir():
+            if (not path.is_file() or path.is_symlink() or invoice_identity(path.name) != number
+                    or path.suffix.lower() != '.pdf'):
+                continue
+            before = (path.stat().st_size, path.stat().st_mtime_ns)
+            if before[0] > 20 * 1024 * 1024:
+                continue
+            digest = hashlib.sha256(path.read_bytes()).hexdigest()
+            relative = str(path.relative_to(folder))
+            prior = state.get(relative, {})
+            if prior.get('status') != 'uploaded' or prior.get('record_id') not in related or digest not in hashes:
+                continue
+            evidence = invoice_pdf_evidence(path, number)
+            if before != (path.stat().st_size, path.stat().st_mtime_ns):
+                continue
+            candidates.append((path, digest, evidence))
+    # Distinct canonical/child bytes are never automatically retired without
+    # same-number, same-total explicit balance proof, including full payment.
+    unique = {digest: evidence for _, digest, evidence in candidates}
+    if len(unique) <= 1:
+        return None, candidates
+    paid = {digest for digest, e in unique.items() if e and e[1] == 0}
+    totals = {e[0] for e in unique.values() if e}
+    if (set(unique) != hashes or any(e is None for e in unique.values()) or len(totals) != 1
+            or len(paid) != 1):
+        return None, candidates
+    digest = next(iter(paid))
+    # The backend must explicitly pin the verified current provider revision.
+    # A PDF that says zero due or a source='xero' label alone is not proof the
+    # invoice has not subsequently been reopened or replaced.
+    approved_record = root.get('invoice_current_record_id')
+    if root.get('invoice_current_asset_sha256') != digest or approved_record not in related:
+        return None, candidates
+    provider_sources = set()
+    for asset in assets:
+        if asset.get('sha256') != digest or asset.get('record_id') != approved_record:
+            continue
+        record = records.get(asset['record_id'], {})
+        ref = str(record.get('source_reference', ''))
+        parts = ref.split(':')
+        if record.get('source') != 'xero' or len(parts) not in (2, 3):
+            continue
+        try:
+            for identifier in parts[:2]:
+                uuid.UUID(identifier)
+        except (ValueError, AttributeError):
+            continue
+        if len(parts) == 3 and parts[2] != digest:
+            continue
+        # If root is Xero-sourced, exact same tenant and invoice must be established.
+        if root.get('source') == 'xero' and str(root.get('source_reference', '')).split(':')[:2] != parts[:2]:
+            continue
+        provider_sources.add(tuple(parts[:2]))
+    if len(provider_sources) != 1:
+        return None, candidates
+    return next(item for item in candidates if item[1] == digest), candidates
+
+
+def _restore_verified_paid_copy(folder, state, selected):
+    """Copy a verified paid revision to visible archive; preserve original and journal first."""
+    path, digest, evidence = selected
+    directory = folder / 'Invoice archive'
+    if path.parent == directory:
+        return
+    raw = path.read_bytes()
+    if hashlib.sha256(raw).hexdigest() != digest:
+        raise ValueError('Paid invoice changed during review; no files retired')
+    if any(p.is_file() and not p.is_symlink() and p.stat().st_size == len(raw)
+           and hashlib.sha256(p.read_bytes()).hexdigest() == digest for p in directory.iterdir()):
+        return
+    target = _available_destination(directory, path.name)
+    partial = directory / (uuid.uuid4().hex + '.download')
+    state_path = folder / '.psi-upload-status.json'
+    prior = state[str(path.relative_to(folder))]
+    try:
+        with partial.open('xb') as out:
+            out.write(raw)
+            out.flush()
+            os.fsync(out.fileno())
+        before = (partial.stat().st_size, partial.stat().st_mtime_ns)
+        relative = str(target.relative_to(folder))
+        state[relative] = {**prior, 'source_size': before[0], 'source_mtime_ns': before[1],
+                           'invoice_history': False, 'cloud_origin': True}
+        atomic_json(state_path, state)
+        if os.name == 'nt':
+            os.rename(partial, target)
+        else:
+            os.link(partial, target)
+        if hashlib.sha256(target.read_bytes()).hexdigest() != digest:
+            raise ValueError('Paid invoice recovery checksum failed')
+    finally:
+        partial.unlink(missing_ok=True)
+
+
 def archive_invoice_revisions(folder, state, records, assets):
     """One visible current PDF; all previous bytes and routes remain recoverable."""
     directory = folder / 'Invoice archive'
@@ -2600,13 +2764,35 @@ def archive_invoice_revisions(folder, state, records, assets):
             continue
         current = [a for a in assets if a['record_id'] == root['id'] and a.get('ready') and a['mime_type'] == 'application/pdf']
         if len(current) != 1:
+            state.setdefault('_invoice_pdf_review', {})[number] = 'Missing or multiple current invoice assets: verify Xero revision.'
+            state.setdefault('_current_invoice_pdf', {}).pop(number, None)
             continue
-        digest = current[0]['sha256']
-        files = [p for p in directory.iterdir() if p.is_file() and not p.is_symlink()
+        selected, candidates = _review_invoice_pdfs(folder, state, root, records, assets)
+        current_selection = state.setdefault('_current_invoice_pdf', {})
+        reviews = state.setdefault('_invoice_pdf_review', {})
+        related, known_hashes = _invoice_group_assets(root, records, assets)
+        if selected is None:
+            visible_hashes = {hashlib.sha256(path.read_bytes()).hexdigest() for path in directory.iterdir()
+                if path.is_file() and not path.is_symlink() and path.suffix.lower() == '.pdf'
+                and invoice_identity(path.name) == number and path.stat().st_size <= 20 * 1024 * 1024}
+            if len(known_hashes | visible_hashes) > 1:
+                reviews[number] = 'Different invoice PDFs: verify current Xero revision before retiring any copy.'
+                current_selection.pop(number, None)
+            else:
+                reviews.pop(number, None)
+            continue
+        digest = selected[1]
+        _restore_verified_paid_copy(folder, state, selected)
+        current_selection[number] = {'sha256': digest, 'record_id': root['invoice_current_record_id']}
+        reviews.pop(number, None)
+        # Only proven earlier balance copies, not unmatched staff submissions.
+        earlier = {p for p,d,e in candidates if d != digest and e is not None and e[1] > 0}
+        files = [p for p in directory.iterdir() if p in earlier and p.is_file() and not p.is_symlink()
                  and p.suffix.lower() == '.pdf' and invoice_identity(p.name) == number]
-        if not any(hashlib.sha256(p.read_bytes()).hexdigest() == digest for p in files):
-            continue  # Never retire a file before its verified current PDF exists.
-        related = {root['id']} | {r['id'] for r in records.values() if r.get('invoice_canonical_id') == root['id']}
+        if not any(p.is_file() and not p.is_symlink() and p.suffix.lower() == '.pdf'
+                   and invoice_identity(p.name) == number and hashlib.sha256(p.read_bytes()).hexdigest() == digest
+                   for p in directory.iterdir()):
+            continue  # Never retire a file before its verified paid copy exists.
         for path in files:
             relative = str(path.relative_to(folder)); prior = state.get(relative, {})
             if prior.get('status') != 'uploaded' or prior.get('record_id') not in related:
@@ -2658,6 +2844,7 @@ def archive_invoice_revisions(folder, state, records, assets):
             atomic_json(journal_path, journal)
             atomic_json(folder / '.psi-upload-status.json', state)
             moved.append(journal)
+    atomic_json(folder / '.psi-upload-status.json', state)
     return moved
 
 
@@ -2774,9 +2961,29 @@ def process_job(folder, connection=None):
                 if connection and not workshop_only and kind == 'invoice':
                     published_invoice = published_invoice_for_vehicle(connection, manifest, path.name)
                     if published_invoice:
+                        related = connection.call('/rest/v1/vault_records?select=id,customer_id,vehicle_id'
+                            '&invoice_canonical_id=eq.' + published_invoice['id']
+                            + '&customer_id=eq.' + manifest['customer_id'] + '&vehicle_id=eq.' + manifest['vehicle_id']
+                            + '&kind=eq.invoice&published_at=not.is.null')
+                        if any(r.get('customer_id') != manifest['customer_id'] or r.get('vehicle_id') != manifest['vehicle_id'] for r in related):
+                            raise ValueError('Invoice revision lookup returned a different verified owner')
+                        ids = [published_invoice['id']] + [r['id'] for r in related]
+                        if len(ids) > 100:
+                            raise ValueError('Invoice has too many related revisions; PSI review required')
+                        for item in ids:
+                            uuid.UUID(item)
+                        rows = connection.call('/rest/v1/vault_assets?select=record_id,customer_id,vehicle_id,sha256'
+                            '&record_id=in.(' + ','.join(ids) + ')&ready=eq.true&mime_type=eq.application/pdf'
+                            + '&customer_id=eq.' + manifest['customer_id'] + '&vehicle_id=eq.' + manifest['vehicle_id'])
+                        if any(r.get('customer_id') != manifest['customer_id'] or r.get('vehicle_id') != manifest['vehicle_id']
+                               or r.get('record_id') not in ids for r in rows):
+                            raise ValueError('Invoice revision asset returned a different verified owner')
+                        matches = [r for r in rows if r.get('sha256') == digest]
+                        if not matches:
+                            raise ValueError('Different PDF for the same invoice number; retain for verified Xero revision review')
                         state[relative] = _source_state(
                             source_key, 'uploaded', before,
-                            record_id=published_invoice['id'], deduplicated=True,
+                            record_id=matches[0]['record_id'], deduplicated=True,
                         )
                         atomic_json(state_path, state)
                         continue
