@@ -1,0 +1,31 @@
+import assert from 'node:assert/strict';
+import {paymentPdfFingerprint} from '../functions/_shared/xero-paid-pdf-revision.ts';
+let handler!: (request: Request)=>Promise<Response>;
+const realServe=Deno.serve;
+Object.defineProperty(Deno,'serve',{value:(fn:typeof handler)=>{handler=fn;return {};},configurable:true,writable:true});
+const {refreshPublishedXeroPdf}=await import('../functions/process-xero-imports/index.ts');
+Object.defineProperty(Deno,'serve',{value:realServe,configurable:true,writable:true});
+const id=(n:number)=>`00000000-0000-4000-8000-${String(n).padStart(12,'0')}`;
+const customer=id(1), vehicle=id(2), job=id(3), record=id(4), assetId=id(5), tenant=id(6), invoiceId=id(7), contact=id(8), lease=id(9), queue=id(10);
+const source=`${tenant}:${invoiceId}`;
+const old=new TextEncoder().encode('%PDF-old total due 100'); const fresh=new TextEncoder().encode('%PDF-new due 0');
+const digest=async(bytes: Uint8Array<ArrayBuffer>)=>Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes)),x=>x.toString(16).padStart(2,'0')).join('');
+const root={id:record,customer_id:customer,vehicle_id:vehicle,job_id:job,source:'xero',source_reference:source,kind:'invoice',invoice_canonical_id:null,published_at:'2027-01-01',amount_cents:10000,currency:'AUD'};
+const invoice={Type:'ACCREC',CurrencyCode:'AUD',SentToContact:true,Status:'PAID',Total:100,AmountPaid:100,AmountDue:0,InvoiceID:invoiceId,Contact:{ContactID:contact}};
+const matched={customerId:customer,vehicleId:vehicle,jobId:job,bookingRequestId:null,sourceReference:source,partsOnly:false};
+const oldPath=`${customer}/${vehicle}/${record}/${assetId}/original.pdf`;
+async function fixture(opt:{last?:unknown;pdf?:Uint8Array<ArrayBuffer>;after?:typeof invoice;root?:Partial<typeof root>;failReadback?:boolean;failRpc?:boolean}={}) {
+  const stored=new Map([[oldPath,old]]);const events:string[]=[];let args:Record<string,unknown>|null=null; const enriched:Record<string,unknown>={};
+  const asset={id:assetId,customer_id:customer,vehicle_id:vehicle,record_id:record,object_path:oldPath,size_bytes:old.length,sha256:await digest(old),ready:true,mime_type:'application/pdf'};
+  const admin={from:(name:string)=>{events.push('select:'+name);return {select:()=>({eq:()=>name==='vault_records'?{maybeSingle:async()=>({data:{...root,...opt.root},error:null})}:Promise.resolve({data:[asset],error:null})})}},storage:{from:(name:string)=>{assert.equal(name,'performance-vault');return {upload:async(path:string,bytes:Uint8Array<ArrayBuffer>,options:Record<string,unknown>)=>{assert.equal(options.upsert,false);events.push('upload:'+path);if(!stored.has(path))stored.set(path,bytes);return {error:null}},download:async(path:string)=>{events.push('download:'+path);return {error:null,data:new Blob([opt.failReadback&&path!==oldPath?old:stored.get(path)!])}}}}},rpc:async(name:string,p:Record<string,unknown>)=>{assert.equal(name,'promote_verified_xero_pdf_revision');events.push('promote');args=p;return {error:opt.failRpc?{}:null}}};
+  const reader={pdf:async()=>{events.push('xero:pdf');return opt.pdf??fresh},invoice:async()=>{events.push('xero:json');return opt.after??invoice}};
+  const queued={id:queue,source_key:source,status:'imported',identifiers:{invoiceId,tenantId:tenant,pdfPaymentFingerprint:opt.last},job_id:job,attempt_count:1,reason:null,record_id:record,xero_sync_revision:2,xero_sync_lease:lease,xero_sync_previous_status:'imported'};
+  return {run:()=>refreshPublishedXeroPdf(admin as unknown as Parameters<typeof refreshPublishedXeroPdf>[0],reader,invoice,matched,queued,record,enriched),events,stored,enriched,args:()=>args};
+}
+Deno.test('actual HTTP handler rejects non-POST before accessing any service', async()=>{assert.equal((await handler(new Request('https://invalid.example',{method:'GET'}))).status,405);});
+Deno.test('paid refresh archives old immutable bytes and promotes exactly one new scoped asset',async()=>{const f=await fixture({last:'AUTHORISED:10000:0:10000'});await f.run();const a=f.args()!;assert.equal(f.events.filter(x=>x==='promote').length,1);assert.equal(f.events.filter(x=>x.startsWith('upload:')).length,2);assert.equal(a.p_root,record);assert.equal(a.p_contact,contact);assert.equal(a.p_new_sha,await digest(fresh));assert.equal(a.p_old_sha,await digest(old));assert.equal(a.p_fingerprint,paymentPdfFingerprint(invoice));assert.equal(a.p_new_path,`${customer}/${vehicle}/${record}/${a.p_new_asset}/original.pdf`);assert.deepEqual(f.stored.get(String(a.p_history_path)),old);assert.deepEqual(f.stored.get(String(a.p_new_path)),fresh);assert.deepEqual(f.stored.get(oldPath),old);assert.equal(f.enriched.pdfPaymentFingerprint,paymentPdfFingerprint(invoice));});
+Deno.test('same fingerprint skips Xero PDF reads and all writes',async()=>{const f=await fixture({last:paymentPdfFingerprint(invoice)});await f.run();assert.deepEqual(f.events,['select:vault_records']);assert.equal(f.args(),null);});
+Deno.test('staff record never refreshed',async()=>{const f=await fixture({root:{source:'staff'}});await f.run();assert.deepEqual(f.events,['select:vault_records']);});
+Deno.test('total mismatch and cross-customer target fail before PDF or writes',async()=>{for(const options of [{root:{amount_cents:9000}},{root:{customer_id:id(99)}}]){const f=await fixture(options);await assert.rejects(f.run());assert.equal(f.events.some(x=>x.startsWith('xero:')||x.startsWith('upload:')),false);}});
+Deno.test('identical first paid PDF and known payment change both fail closed',async()=>{for(const last of [undefined,'AUTHORISED:10000:0:10000']){const f=await fixture({last,pdf:old});await assert.rejects(f.run(),/unchanged_retry/);assert.equal(f.args(),null);assert.equal(f.enriched.pdfPaymentFingerprint,undefined);}});
+Deno.test('render race, storage corruption, RPC failure never mark fingerprint complete',async()=>{for(const opt of [{after:{...invoice,Status:'AUTHORISED',AmountPaid:50,AmountDue:50}},{failReadback:true},{failRpc:true}]){const f=await fixture(opt);await assert.rejects(f.run());assert.equal(f.enriched.pdfPaymentFingerprint,undefined);}});

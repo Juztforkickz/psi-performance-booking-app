@@ -4,13 +4,15 @@ import { openXeroTokens, sealXeroTokens } from '../_shared/xero-token-crypto.ts'
 import { xeroInvoiceReader } from '../_shared/xero-invoice-fetch.ts';
 import { xeroInvoiceOdometerKm, xeroWorkshopOdometer } from '../_shared/xero-invoice-odometer.ts';
 import { xeroInvoiceDate } from '../_shared/xero-invoice-date.ts';
-import { selectExistingInvoiceByIdentity } from '../_shared/xero-invoice-dedupe.ts';
+import { invoiceIdentity, selectExistingInvoiceByIdentity } from '../_shared/xero-invoice-dedupe.ts';
 import { matchXeroInvoice, type VerifiedContactLink, type XeroInvoice } from '../_shared/xero-invoice-match.ts';
 import { xeroDescriptionRegistration, xeroInvoiceMatchesVehicle } from '../_shared/xero-invoice-registration.ts';
 import { parseXeroTokenSet, requestXeroTokenRefresh } from '../_shared/xero-token-refresh.ts';
 import { waitingInvoiceRefreshReason, reviewNotificationRequired } from '../_shared/xero-sync-decision.ts';
 import { automaticInvoicePaid, automaticXeroTarget, xeroContactEmail } from '../_shared/xero-automatic-match.ts';
 import { rewardsPaymentReader } from '../_shared/rewards-payments.ts';
+import { paymentPdfFingerprint, needsCanonicalPdfRefresh, revisionPaths } from '../_shared/xero-paid-pdf-revision.ts';
+
 
 declare const EdgeRuntime: { waitUntil(promise: Promise<unknown>): void };
 
@@ -148,6 +150,62 @@ const hexDigest = async (bytes: Uint8Array<ArrayBuffer>) => Array.from(
   byte => byte.toString(16).padStart(2, '0'),
 ).join('');
 
+async function ensureImmutablePdf(admin: SupabaseClient, path: string, bytes: Uint8Array<ArrayBuffer>, sha: string) {
+  const bucket = admin.storage.from('performance-vault');
+  const uploaded = await bucket.upload(path, bytes, { contentType:'application/pdf', cacheControl:'0', upsert:false });
+  // A crash/retry may have already produced this immutable version. Never overwrite it.
+  const downloaded = await bucket.download(path);
+  if (downloaded.error || !downloaded.data) throw new Error(uploaded.error ? 'xero_revision_storage_upload_failed' : 'xero_revision_storage_readback_failed');
+  const saved = new Uint8Array(await downloaded.data.arrayBuffer());
+  if (saved.byteLength !== bytes.byteLength || await hexDigest(saved) !== sha) throw new Error('xero_revision_storage_digest_failed');
+}
+async function deterministicRevisionId(input: string) {
+  const hex = await hexDigest(new TextEncoder().encode(input));
+  return `${hex.slice(0,8)}-${hex.slice(8,12)}-5${hex.slice(13,16)}-8${hex.slice(17,20)}-${hex.slice(20,32)}`;
+}
+export async function refreshPublishedXeroPdf(admin: SupabaseClient, reader: ReturnType<typeof xeroInvoiceReader>, invoice: XeroInvoice, matched: ImportTarget, queued: QueueRow, recordId: string, enriched: Record<string,unknown>) {
+  const fingerprint = paymentPdfFingerprint(invoice);
+  if (fingerprint === null) return;
+  const { data: root, error } = await admin.from('vault_records').select('id,customer_id,vehicle_id,job_id,source,source_reference,kind,invoice_canonical_id,published_at,amount_cents,currency')
+    .eq('id',recordId).maybeSingle();
+  if (error || !root || root.customer_id !== matched.customerId || root.vehicle_id !== matched.vehicleId || root.job_id !== matched.jobId || root.kind !== 'invoice' || root.invoice_canonical_id !== null || !root.published_at) throw new Error('xero_saved_record_target_mismatch');
+  // Protect workshop/staff-uploaded canonical records: only exact Xero source UUID is eligible.
+  if (!needsCanonicalPdfRefresh(root.source,root.source_reference,matched.sourceReference,fingerprint,queued.identifiers.pdfPaymentFingerprint)) return;
+  if (root.currency !== 'AUD' || Number(root.amount_cents) !== Number(fingerprint.split(':')[1])) throw new Error('xero_invoice_revision_total_mismatch');
+  if (!uuid(invoice.Contact?.ContactID) || !uuid(invoice.InvoiceID) || !uuid(queued.identifiers.invoiceId) || invoice.InvoiceID !== queued.identifiers.invoiceId) throw new Error('xero_saved_record_target_mismatch');
+  const { data: assets, error: assetsError } = await admin.from('vault_assets').select('id,customer_id,vehicle_id,record_id,object_path,size_bytes,sha256,ready,mime_type')
+    .eq('record_id',recordId);
+  if (assetsError || !assets || assets.length !== 1) throw new Error('xero_published_invoice_asset_requires_review');
+  const asset=assets[0];
+  if (!asset.ready || asset.mime_type !== 'application/pdf' || asset.customer_id !== root.customer_id || asset.vehicle_id !== root.vehicle_id || asset.record_id !== root.id || !uuid(asset.id)
+      || !asset.object_path.startsWith(`${root.customer_id}/${root.vehicle_id}/${root.id}/${asset.id}/`) || !/^[a-f0-9]{64}$/.test(asset.sha256)) throw new Error('xero_published_invoice_asset_requires_review');
+  const pdf = await reader.pdf(invoice.InvoiceID);
+  // A payment mutation while the PDF is rendering must not update the fingerprint.
+  const after = await reader.invoice(invoice.InvoiceID);
+  if (after.InvoiceID !== invoice.InvoiceID || after.Contact?.ContactID !== invoice.Contact?.ContactID || paymentPdfFingerprint(after) !== fingerprint)
+    throw new Error('xero_invoice_revision_changed_retry');
+  const newSha=await hexDigest(pdf);
+  if (newSha === asset.sha256) {
+    // A known payment transition without changed PDF bytes is not a completed refresh.
+    if (typeof queued.identifiers.pdfPaymentFingerprint === 'string' || Number(fingerprint.split(':')[2]) > 0 || invoice.Status === 'PAID') throw new Error('xero_revision_source_pdf_unchanged_retry');
+    enriched.pdfPaymentFingerprint=fingerprint;
+    return;
+  }
+  const old = await admin.storage.from('performance-vault').download(asset.object_path);
+  if (old.error || !old.data) throw new Error('xero_revision_previous_pdf_missing');
+  const oldBytes = new Uint8Array(await old.data.arrayBuffer());
+  if (oldBytes.byteLength !== Number(asset.size_bytes) || await hexDigest(oldBytes) !== asset.sha256) throw new Error('xero_revision_previous_digest_failed');
+  const historyId=await deterministicRevisionId('history:'+recordId+':'+asset.sha256);
+  const historyAsset=await deterministicRevisionId('asset:'+recordId+':'+asset.sha256);
+  const freshAsset=await deterministicRevisionId('current:'+recordId+':'+newSha);
+  const paths=revisionPaths(root.customer_id,root.vehicle_id,root.id,asset.id,freshAsset,historyId,historyAsset,newSha);
+  await ensureImmutablePdf(admin, paths.archived, oldBytes, asset.sha256);
+  await ensureImmutablePdf(admin, paths.fresh, pdf, newSha);
+  const {error: promotionError}=await admin.rpc('promote_verified_xero_pdf_revision',{p_root:root.id,p_contact:invoice.Contact?.ContactID,p_customer:root.customer_id,p_vehicle:root.vehicle_id,p_job:root.job_id,p_source_reference:matched.sourceReference,p_asset:asset.id,p_new_asset:freshAsset,p_old_sha:asset.sha256,p_old_size:asset.size_bytes,p_old_path:asset.object_path,p_new_sha:newSha,p_new_size:pdf.byteLength,p_new_path:paths.fresh,p_history:historyId,p_history_asset:historyAsset,p_history_path:paths.archived,p_queue:queued.id,p_lease:queued.xero_sync_lease,p_revision:queued.xero_sync_revision,p_fingerprint:fingerprint});
+  if (promotionError) throw new Error('xero_revision_atomic_promotion_failed');
+  enriched.pdfPaymentFingerprint=fingerprint;
+}
+
 async function refreshedAccess(admin: SupabaseClient, tenantId: string) {
   const encryptionKey = env('XERO_TOKEN_ENCRYPTION_KEY');
   const clientId = env('XERO_CLIENT_ID');
@@ -193,6 +251,7 @@ async function findPublishedWorkshopInvoice(
   confirmedJobId?: string | null,
   customerId?: string,
   vehicleId?: string,
+  partsOnly = false,
 ) {
   const normalizedReference = ` ${reference.toUpperCase().replace(/[^A-Z0-9]+/gu, ' ').trim()} `;
   const titles = [`Invoice ${invoiceNumber}`, `Xero invoice ${invoiceNumber}`];
@@ -203,8 +262,11 @@ async function findPublishedWorkshopInvoice(
     .not('published_at', 'is', null);
   if (uuid(customerId) && uuid(vehicleId)) {
     query = query.eq('customer_id', customerId).eq('vehicle_id', vehicleId).is('invoice_canonical_id', null);
-    query = uuid(confirmedJobId) ? query.not('job_id', 'is', null) : query.is('job_id', null);
-    query = query.order('created_at', { ascending: true }).limit(500);
+    // A parts sale may already have a protected PC invoice on a real visit.
+    // Reuse that publication without moving it or asserting another visit.
+    if (partsOnly) query = query.in('source', ['staff', 'xero']).eq('currency', 'AUD');
+    else query = query.filter('job_id', uuid(confirmedJobId) ? 'not.is' : 'is', 'null');
+    query = query.order('created_at', { ascending: true }).limit(partsOnly ? 501 : 500);
   } else if (uuid(confirmedJobId)) {
     query = query.eq('job_id', confirmedJobId).order('created_at', { ascending: true }).limit(200);
   } else {
@@ -213,6 +275,21 @@ async function findPublishedWorkshopInvoice(
   const { data: records, error: recordError } = await query;
   if (recordError) throw new Error('workshop_invoice_duplicate_lookup_failed');
   if (!records?.length) return null;
+  if (partsOnly) {
+    if (records.length > 500) throw new Error('xero_published_invoice_lookup_limit_requires_review');
+    const expected = invoiceIdentity(invoiceNumber);
+    if (!expected) return null;
+    const matches = records.filter(record => invoiceIdentity(record.title) === expected);
+    if (matches.length > 1) throw new Error('xero_published_invoice_ambiguous_requires_review');
+    const record = matches[0];
+    if (!record) return null;
+    const { data: asset, error: assetError } = await admin.from('vault_assets').select('id')
+      .eq('record_id', record.id).eq('customer_id', customerId).eq('vehicle_id', vehicleId)
+      .eq('mime_type', 'application/pdf').eq('ready', true).limit(1).maybeSingle();
+    if (assetError) throw new Error('workshop_invoice_asset_lookup_failed');
+    if (!asset) throw new Error('xero_published_invoice_pdf_requires_review');
+    return record;
+  }
   if ((uuid(customerId) && uuid(vehicleId)) || uuid(confirmedJobId)) {
     return selectExistingInvoiceByIdentity(records, invoiceNumber, record => record.title);
   }
@@ -534,7 +611,7 @@ async function importInvoice(admin: SupabaseClient, queued: QueueRow) {
   }
 
   const [publishedMatchedInvoice, existingVehicleInvoice] = await Promise.all([
-    matched.jobId ? findPublishedWorkshopInvoice(
+    matched.jobId || matched.partsOnly ? findPublishedWorkshopInvoice(
       admin,
       reference,
       invoiceNumber,
@@ -542,6 +619,7 @@ async function importInvoice(admin: SupabaseClient, queued: QueueRow) {
       matched.jobId,
       matched.customerId,
       matched.vehicleId,
+      matched.partsOnly,
     ) : null,
     findExistingVehicleInvoice(admin, matched.customerId, matched.vehicleId, invoiceNumber),
   ]);
@@ -549,14 +627,17 @@ async function importInvoice(admin: SupabaseClient, queued: QueueRow) {
     if (publishedMatchedInvoice.customer_id !== matched.customerId || publishedMatchedInvoice.vehicle_id !== matched.vehicleId
       || (queued.record_id && queued.record_id !== publishedMatchedInvoice.id)) throw new Error('xero_saved_record_target_mismatch');
     const retainedMatch = { ...matched, jobId: publishedMatchedInvoice.job_id };
+    await refreshPublishedXeroPdf(admin, reader, invoice, retainedMatch, queued, publishedMatchedInvoice.id, enriched);
     await fillMissingInvoiceOdometer(admin, retainedMatch, invoice, publishedMatchedInvoice.id);
-    if (retainedMatch.jobId) await syncServiceCompletionCandidate(admin, { ...retainedMatch, jobId: retainedMatch.jobId }, invoice, publishedMatchedInvoice.id);
+    if (!retainedMatch.partsOnly && retainedMatch.jobId) await syncServiceCompletionCandidate(admin, { ...retainedMatch, jobId: retainedMatch.jobId }, invoice, publishedMatchedInvoice.id);
     await setQueue(admin, queued, {
       status: 'imported',
       job_id: publishedMatchedInvoice.job_id,
       record_id: publishedMatchedInvoice.id,
       identifiers: enriched,
-      reason: 'Already published for this verified PSI workshop job; the Xero copy was not duplicated.',
+      reason: matched.partsOnly
+        ? 'Invoice already published for this verified customer vehicle. Its existing file and workshop history were retained without creating another visit or invoice.'
+        : 'Already published for this verified PSI workshop job; the Xero copy was not duplicated.',
       completed_at: new Date().toISOString(),
       last_error_code: null,
     });
@@ -583,6 +664,7 @@ async function importInvoice(admin: SupabaseClient, queued: QueueRow) {
   if (existing && (existing.customer_id !== matched.customerId || existing.vehicle_id !== matched.vehicleId || existing.job_id !== matched.jobId
     || (queued.record_id && queued.record_id !== existing.id))) throw new Error('xero_saved_record_target_mismatch');
   if (existing?.published_at) {
+    await refreshPublishedXeroPdf(admin, reader, invoice, matched, queued, existing.id, enriched);
     await fillMissingInvoiceOdometer(admin, matched, invoice, existing.id);
     if (matched.jobId) await syncServiceCompletionCandidate(admin, { ...matched, jobId: matched.jobId }, invoice, existing.id);
     await setQueue(admin, queued, { status: 'imported', job_id: matched.jobId, record_id: existing.id, identifiers: enriched, reason: 'Invoice already imported.', completed_at: new Date().toISOString(), last_error_code: null });
@@ -593,6 +675,11 @@ async function importInvoice(admin: SupabaseClient, queued: QueueRow) {
   }
 
   const pdf = await reader.pdf(invoiceId);
+  const initialFingerprint=paymentPdfFingerprint(invoice);
+  if (initialFingerprint) {
+    const after=await reader.invoice(invoiceId);
+    if (after.InvoiceID !== invoice.InvoiceID || after.Contact?.ContactID !== invoice.Contact?.ContactID || paymentPdfFingerprint(after) !== initialFingerprint) throw new Error('xero_invoice_revision_changed_retry');
+  }
   const sha256 = await hexDigest(pdf);
   const recordId = existing?.id ?? crypto.randomUUID();
   if (!existing) {
@@ -644,6 +731,7 @@ async function importInvoice(admin: SupabaseClient, queued: QueueRow) {
   if (assetReady.error) throw new Error('xero_asset_publish_failed');
   const recordReady = await admin.from('vault_records').update({ published_at: new Date().toISOString() }).eq('id', recordId);
   if (recordReady.error) throw new Error('xero_record_publish_failed');
+  if (initialFingerprint) enriched.pdfPaymentFingerprint=initialFingerprint;
 
   if (matched.jobId) await syncServiceCompletionCandidate(admin, { ...matched, jobId: matched.jobId }, invoice, recordId);
 
@@ -722,13 +810,20 @@ Deno.serve(async request => {
       if (code === 'xero_queue_update_failed') { results.push({ id: claimed.id, status: 'superseded' }); continue; }
       const delay = Math.min(60, 2 ** Math.min(5, Number(claimed.attempt_count))) * 60_000;
       const previous = claimed.xero_sync_previous_status;
-      const savedMismatch = code === 'xero_saved_record_target_mismatch' || code === 'xero_saved_invoice_requires_review';
+      const revisionReview = code === 'xero_invoice_revision_total_mismatch' || (code === 'xero_revision_source_pdf_unchanged_retry' && Number(claimed.attempt_count) >= 3);
+      if (revisionReview) {
+        await setQueue(admin, claimed, { status: 'needs_review', reason: code, last_error_code: null });
+        results.push({ id: claimed.id, status: 'needs_review', errorCode: code });
+        continue;
+      }
+      const savedMismatch = code === 'xero_saved_record_target_mismatch' || code === 'xero_saved_invoice_requires_review'
+        || /^xero_published_invoice_[a-z_]+_requires_review$/u.test(code);
       await setQueue(admin, claimed, { status: savedMismatch ? 'needs_review' : ['imported','waiting_for_customer'].includes(previous ?? '') ? previous : 'failed',
         reason: savedMismatch ? code : claimed.reason ?? 'Secure Xero import will retry.', last_error_code: code, available_at: new Date(Date.now() + delay).toISOString() });
       results.push({ id: claimed.id, status: 'failed', errorCode: code });
     }
   }
-  if (results.some(result => result.status !== 'failed')) {
+  if (body.queueId === undefined && results.some(result => result.status !== 'failed')) {
     // Drain deliveries received during a lease, without retrying delayed failures.
     EdgeRuntime.waitUntil(fetch(`${supabaseUrl}/functions/v1/process-xero-imports`, {
       method: 'POST', headers: { Authorization: `Bearer ${serviceRoleKey}`, 'Content-Type': 'application/json' },
