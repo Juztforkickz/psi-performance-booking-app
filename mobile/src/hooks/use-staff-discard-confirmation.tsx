@@ -1,5 +1,5 @@
-import { type ReactNode, useCallback, useRef, useState } from 'react';
-import { Keyboard, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { type ReactNode, useCallback, useEffect, useRef, useState } from 'react';
+import { Keyboard, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 
 import { StaffModal } from '@/components/staff-modal';
 import { colors, spacing } from '@/constants/brand';
@@ -16,30 +16,43 @@ export function useStaffDiscardConfirmation({
   confirmDiscard: (action: () => void) => void;
   discardDialog: ReactNode;
 } {
-  const pendingAction = useRef<(() => void) | null>(null);
+  const pending = useRef<{ action: () => void; decision: 'pending' | 'keep' | 'discard' } | null>(null);
   const [visible, setVisible] = useState(false);
 
   const confirmDiscard = useCallback((action: () => void) => {
-    if (pendingAction.current) return;
-    pendingAction.current = action;
+    if (pending.current) return; // Includes the native dismissal transition.
+    pending.current = { action, decision: 'pending' };
     Keyboard.dismiss();
     setVisible(true);
   }, []);
 
-  const keepEditing = useCallback(() => {
-    pendingAction.current = null;
+  const finishDismissal = useCallback(() => {
+    const request = pending.current;
+    if (!request || request.decision === 'pending') return;
+    pending.current = null;
+    if (request.decision === 'discard') request.action();
+  }, []);
+
+  const closeDialog = useCallback((decision: 'keep' | 'discard') => {
+    const request = pending.current;
+    if (!request || request.decision !== 'pending') return;
+    request.decision = decision;
     setVisible(false);
   }, []);
 
-  const discardChanges = useCallback(() => {
-    const action = pendingAction.current;
-    pendingAction.current = null;
-    setVisible(false);
-    action?.();
-  }, []);
+  const keepEditing = useCallback(() => closeDialog('keep'), [closeDialog]);
+  const discardChanges = useCallback(() => closeDialog('discard'), [closeDialog]);
+
+  // React Native keeps an iOS modal in the native hierarchy until the fade
+  // dismissal completes. Navigating or unmounting its parent before that event
+  // can leave the dark native presentation window covering the destination.
+  // Android/web do not emit onDismiss; their modal leaves on the hidden commit.
+  useEffect(() => {
+    if (Platform.OS !== 'ios' && !visible) finishDismissal();
+  }, [visible, finishDismissal]);
 
   const discardDialog = (
-    <StaffModal animationType="fade" onRequestClose={keepEditing} transparent visible={visible}>
+    <StaffModal animationType="fade" onDismiss={finishDismissal} onRequestClose={keepEditing} transparent visible={visible}>
       <View style={styles.backdrop}>
         <View accessibilityLabel={title} accessibilityViewIsModal role="alertdialog" style={styles.card}>
           <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled" style={styles.scroll}>
