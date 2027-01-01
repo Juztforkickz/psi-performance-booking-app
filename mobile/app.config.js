@@ -17,7 +17,7 @@ module.exports = ({ config }) => {
   const deviceQa = resolveAskPsiDeviceQa({ flag: process.env.EXPO_PUBLIC_ASK_PSI_DEVICE_QA, users: process.env.EXPO_PUBLIC_ASK_PSI_DEVICE_QA_USERS, review: process.env.EXPO_PUBLIC_PSI_APPLE_REVIEW, googleReview: process.env.EXPO_PUBLIC_PSI_GOOGLE_REVIEW, privatePreview: process.env.EXPO_PUBLIC_ASK_PSI_PRIVATE_PREVIEW, url: process.env.EXPO_PUBLIC_SUPABASE_URL, key: process.env.EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY, channel: process.env.EXPO_PUBLIC_PSI_UPDATE_CHANNEL, auth: process.env.EXPO_PUBLIC_SUPABASE_AUTH_ENABLED, booking: process.env.EXPO_PUBLIC_SUPABASE_BOOKING_ENABLED, registration: process.env.EXPO_PUBLIC_SUPABASE_REGISTRATION_ENABLED, demo: process.env.EXPO_PUBLIC_PSI_DEMO_MODE_ENABLED, purchaseTest: process.env.EXPO_PUBLIC_PERFORMANCE_PURCHASE_TEST });
   if (deviceQa.enabled) {
     if (process.env.EAS_BUILD_PROFILE !== QA_PROFILE) throw new Error('ASK_PSI_DEVICE_QA_PROFILE_REQUIRED');
-    return { ...config, name: 'PSI Message Test', runtimeVersion: QA_RUNTIME, extra: { ...config.extra, psiEnvironment: 'apple-review', psiReviewProject: deviceQa.projectRef, psiAskPsiDeviceQa: true } };
+    return { ...config, name: 'PSI Message Test', version: '1.0.5', runtimeVersion: QA_RUNTIME, extra: { ...config.extra, psiEnvironment: 'apple-review', psiReviewProject: deviceQa.projectRef, psiAskPsiDeviceQa: true } };
   }
   const purchaseTestFlag = process.env.EXPO_PUBLIC_PERFORMANCE_PURCHASE_TEST ?? '';
   const googleReviewFlag = process.env.EXPO_PUBLIC_PSI_GOOGLE_REVIEW ?? '';
