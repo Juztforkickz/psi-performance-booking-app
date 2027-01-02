@@ -19,16 +19,15 @@ class InvoiceHistoryTests(unittest.TestCase):
     def tearDown(self):self.temp.cleanup()
     def test_numbered_copy_suffix_is_not_a_different_invoice_number(self):
         self.assertEqual(app.invoice_identity('Invoice INV-1234 (2).pdf'),'INV1234')
-    def test_revision_retirement_is_reversible_preserves_visit_and_repeats_once(self):
+    def test_unverifiable_distinct_revision_is_preserved_for_review(self):
         (self.folder/'Invoice archive'/'INV-1234.pdf').write_bytes(self.current)
         moved=app.archive_invoice_revisions(self.folder,self.state,self.records,[self.asset])
-        self.assertEqual(len(moved),1);self.assertFalse(self.path.exists())
-        item=moved[0]
-        self.assertEqual((self.folder/item['history_path']).read_bytes(),self.previous)
-        self.assertEqual((self.folder/item['backup_path']).read_bytes(),self.previous)
-        self.assertEqual(self.state[item['history_path']]['job_id'],'original-visit')
-        self.assertEqual(self.state[item['history_path']]['key'],'original-source')
-        self.assertEqual(app.archive_invoice_revisions(self.folder,self.state,self.records,[self.asset]),[])
+        self.assertEqual(moved,[])
+        self.assertTrue(self.path.exists())
+        self.assertEqual(self.path.read_bytes(),self.previous)
+        self.assertEqual(self.state[str(self.path.relative_to(self.folder))]['job_id'],'original-visit')
+        self.assertEqual(self.state[str(self.path.relative_to(self.folder))]['key'],'original-source')
+        self.assertIn('INV1234',self.state['_invoice_pdf_review'])
     def test_missing_current_or_unfinished_receipt_does_not_retire_anything(self):
         self.assertEqual(app.archive_invoice_revisions(self.folder,self.state,self.records,[self.asset]),[])
         (self.folder/'Invoice archive'/'INV-1234.pdf').write_bytes(self.current)
